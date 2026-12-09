@@ -21,15 +21,17 @@ interface ToolSpec {
   water: number;
   pigment: number;
   smudge: number;
+  /** share of settled (dry) paint each dab picks back up into the wet layer, at the brush centre */
+  scrub: number;
   /** distance in sheet pixels over which the brush load halves; 0 = never runs dry */
   loadHalfLife: number;
   minLoad: number;
 }
 
 export const TOOLS: Record<Tool, ToolSpec> = {
-  wash: { kind: "wet", radius: 22, water: 0.55, pigment: 1.6, smudge: 0.08, loadHalfLife: 2500, minLoad: 0.3 },
-  water: { kind: "wet", radius: 22, water: 0.6, pigment: 0, smudge: 0.35, loadHalfLife: 1400, minLoad: 0.3 },
-  pencil: { kind: "pencil", radius: 2.2, water: 0, pigment: 0.5, smudge: 0, loadHalfLife: 0, minLoad: 1 },
+  wash: { kind: "wet", radius: 22, water: 0.55, pigment: 1.6, smudge: 0.08, scrub: 0, loadHalfLife: 2500, minLoad: 0.3 },
+  water: { kind: "wet", radius: 22, water: 0.6, pigment: 0, smudge: 0.6, scrub: 0.2, loadHalfLife: 1400, minLoad: 0.3 },
+  pencil: { kind: "pencil", radius: 2.2, water: 0, pigment: 0.5, smudge: 0, scrub: 0, loadHalfLife: 0, minLoad: 1 },
 };
 
 /** Spacing between dabs as a fraction of the radius. */
@@ -119,6 +121,7 @@ export class Stroke {
       water: s.water,
       pigment: s.kind === "pencil" ? s.pigment * SPACING : s.pigment,
       smudge: s.smudge,
+      scrub: s.scrub,
       mix: this.mix,
       dabs,
     };

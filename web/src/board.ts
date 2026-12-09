@@ -664,6 +664,8 @@ export function startBoard(slug: string): void {
     engine,
     PARAMS,
     socket,
+    /** Where a sheet point is on screen right now (CSS pixels), for scripted pointer tests. */
+    toScreen,
     /** Paint a stroke through sheet points [x, y, pressure] and send it like a real one. */
     paint(tool: Tool, pigment: number, size: Size, points: [number, number, number?][]) {
       const out = new OutgoingStroke(tool, pigment, size);

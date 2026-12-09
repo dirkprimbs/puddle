@@ -22,6 +22,8 @@ export interface Stamp {
   water: number;
   pigment: number;
   smudge: number;
+  /** share of dry paint a dab picks back up (water brush) */
+  scrub: number;
   /** amount of each of the 8 pigments, sums to 1 */
   mix: number[];
   dabs: Dab[];
@@ -130,16 +132,24 @@ export class Engine {
     });
     const m = st.mix;
     if (st.kind === "wet") {
-      this.targets.bind([this.water.next, this.wetA.next, this.wetB.next], SHEET_W, SHEET_H);
+      this.targets.bind([this.water.next, this.wetA.next, this.wetB.next, this.dryA.next, this.dryB.next], SHEET_W, SHEET_H);
       this.progs.dabWet
         .use()
-        .textures({ uW: this.water.cur, uWetA: this.wetA.cur, uWetB: this.wetB.cur, uPaper: this.paper })
+        .textures({
+          uW: this.water.cur,
+          uWetA: this.wetA.cur,
+          uWetB: this.wetB.cur,
+          uDryA: this.dryA.cur,
+          uDryB: this.dryB.cur,
+          uPaper: this.paper,
+        })
         .i("uCount", dabs.length)
         .vec4v("uDab", this.dabBuf)
         .vec4v("uDir", this.dirBuf)
         .f("uWater", st.water)
         .f("uPigment", st.pigment)
         .f("uSmudge", st.smudge)
+        .f("uScrub", st.scrub)
         .f("uPigA", m[0], m[1], m[2], m[3])
         .f("uPigB", m[4], m[5], m[6], m[7])
         .f("uSize", SHEET_W, SHEET_H);
@@ -147,6 +157,8 @@ export class Engine {
       this.water.swap();
       this.wetA.swap();
       this.wetB.swap();
+      this.dryA.swap();
+      this.dryB.swap();
     } else {
       this.targets.bind([this.dryA.next, this.dryB.next], SHEET_W, SHEET_H);
       this.progs.dabPencil

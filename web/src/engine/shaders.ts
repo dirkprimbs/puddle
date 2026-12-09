@@ -53,18 +53,20 @@ void main() {
   o = vec4(clamp(h, 0.0, 1.0), 0.0, 0.0, 1.0);
 }`;
 
-/** Wash and water brush: add water and pigment, push wet paint along the stroke. */
+/** Wash and water brush: add water and pigment, pick settled paint back up, push wet paint along the stroke. */
 export const DAB_WET_FS = `${HEADER}
-uniform sampler2D uW, uWetA, uWetB, uPaper;
+uniform sampler2D uW, uWetA, uWetB, uDryA, uDryB, uPaper;
 uniform int uCount;
 uniform vec4 uDab[${MAX_DABS}];   // x, y, radius, brush load 0..1
 uniform vec4 uDir[${MAX_DABS}];   // movement since the previous dab (sim px)
-uniform float uWater, uPigment, uSmudge;
+uniform float uWater, uPigment, uSmudge, uScrub;
 uniform vec4 uPigA, uPigB;
 uniform vec2 uSize;
 layout(location = 0) out vec4 oW;
 layout(location = 1) out vec4 oA;
 layout(location = 2) out vec4 oB;
+layout(location = 3) out vec4 oDA;
+layout(location = 4) out vec4 oDB;
 
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy);
@@ -72,6 +74,8 @@ void main() {
   float w = texelFetch(uW, c, 0).r;
   vec4 A = texelFetch(uWetA, c, 0);
   vec4 B = texelFetch(uWetB, c, 0);
+  vec4 DA = texelFetch(uDryA, c, 0);
+  vec4 DB = texelFetch(uDryB, c, 0);
   float h = texelFetch(uPaper, c, 0).r;
   for (int i = 0; i < ${MAX_DABS}; i++) {
     if (i >= uCount) break;
@@ -81,8 +85,20 @@ void main() {
     float edge = dist + (h - 0.5) * 0.3;           // ragged rim from the grain
     float fall = 1.0 - smoothstep(0.78, 1.0, edge);
     if (fall <= 0.0) continue;
+    if (uScrub > 0.0) {
+      // The brush works settled paint loose again; the smudge below then moves it.
+      float s = uScrub * fall;
+      A += DA * s;
+      B += DB * s;
+      DA *= 1.0 - s;
+      DB *= 1.0 - s;
+    }
     if (uSmudge > 0.0) {
-      ivec2 src = clamp(ivec2(p - uDir[i].xy * 1.5), ivec2(0), ivec2(uSize) - 1);
+      // Pull paint from half a brush behind, so colour travels with the stroke.
+      vec2 dir = uDir[i].xy;
+      float len = length(dir);
+      vec2 back = len > 0.01 ? dir / len * d.z * 0.5 : vec2(0.0);
+      ivec2 src = clamp(ivec2(p - back), ivec2(0), ivec2(uSize) - 1);
       float k = uSmudge * fall;
       A = mix(A, texelFetch(uWetA, src, 0), k);
       B = mix(B, texelFetch(uWetB, src, 0), k);
@@ -99,6 +115,8 @@ void main() {
   oW = vec4(min(w, 2.0), 0.0, 0.0, 1.0);
   oA = min(A, vec4(4.0));
   oB = min(B, vec4(4.0));
+  oDA = DA;
+  oDB = DB;
 }`;
 
 /** Pencil: dry pigment on the tops of the grain; more pressure reaches the dips. */
