@@ -123,17 +123,22 @@ export function startBoard(slug: string): void {
   }
 
   const toolsEl = document.getElementById("tools")!;
+  const toolButtons = {} as Record<Tool, HTMLButtonElement>;
   (Object.keys(ICONS) as Tool[]).forEach((t) => {
-    const b = radioButton(toolsEl, "tool", ICONS[t].label, t === state.tool, () => {
+    const b = (toolButtons[t] = radioButton(toolsEl, "tool", ICONS[t].label, t === state.tool, () => {
       state.tool = t;
       showSize();
-    });
+    }));
     b.innerHTML = ICONS[t].svg;
   });
 
   const swatchesEl = document.getElementById("swatches")!;
   PIGMENTS.forEach((p, i) => {
-    const b = radioButton(swatchesEl, "swatch", p.name, i === state.pigment, () => (state.pigment = i));
+    const b = radioButton(swatchesEl, "swatch", p.name, i === state.pigment, () => {
+      state.pigment = i;
+      // The water brush carries no colour: picking one means "paint with it".
+      if (state.tool === "water") toolButtons.wash.click();
+    });
     b.style.background = swatchCss(i);
   });
 
