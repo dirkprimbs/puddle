@@ -10,8 +10,12 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "jsqr": "^1.4.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "qrcode-generator": "^2.0.4"
   }
 }

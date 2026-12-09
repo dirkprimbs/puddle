@@ -6,6 +6,7 @@ import { PIGMENTS, swatchCss } from "./engine/pigments";
 import { BoardSocket, serverBase, type Status } from "./net/socket";
 import { OutgoingStroke, RemoteStrokes } from "./net/strokes";
 import { clampSize, singlePigment, SIZE_PRESETS, Stroke, TOOLS, type Size, type Tool } from "./tools/brush";
+import { setupInfo } from "./info";
 import { isFitted, keepOnScreen, pinch, toScreen as viewToScreen, toSheet as viewToSheet, type Pt, type View } from "./view";
 
 const ICONS: Record<Tool, { label: string; svg: string }> = {
@@ -63,6 +64,8 @@ export function startBoard(slug: string): void {
   }
 
   // ---- layout: the sheet fits the window above the tray; two fingers zoom and turn it ----
+
+  setupInfo(`${location.origin}${location.pathname}`);
 
   const fitBtn = document.getElementById("fit") as HTMLButtonElement;
   let dpr = 1;

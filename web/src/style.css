@@ -462,3 +462,122 @@ button {
 #toast[hidden] {
   display: none;
 }
+
+/* ---- (i): link, QR code, where Puddle comes from ---- */
+
+#info-btn {
+  position: fixed;
+  top: 10px;
+  left: 12px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--tray);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font: italic 600 16px/1 Georgia, "Times New Roman", serif;
+  cursor: pointer;
+  z-index: 5;
+}
+
+#info-btn[aria-expanded="true"] {
+  background: var(--ink);
+  color: #fffdf8;
+}
+
+#info {
+  position: fixed;
+  top: 48px;
+  left: 12px;
+  width: min(300px, calc(100vw - 24px));
+  max-height: calc(100vh - 60px);
+  overflow: auto;
+  padding: 16px 18px 14px;
+  border-radius: 14px;
+  background: #fbf8f2;
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px rgba(59, 53, 48, 0.18);
+  z-index: 6;
+}
+
+#info[hidden] {
+  display: none;
+}
+
+#info h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+}
+
+#info p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+#info-close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  border: 0;
+  background: none;
+  font-size: 22px;
+  line-height: 1;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.6;
+}
+
+#info-qr svg {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  margin: 12px auto;
+  border-radius: 6px;
+}
+
+.info-link-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+#info-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: inherit;
+}
+
+#info-copy {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--tray);
+  font: inherit;
+  font-size: 12.5px;
+  color: inherit;
+  cursor: pointer;
+}
+
+#info .info-by {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  opacity: 0.8;
+}
+
+#info a,
+.by a {
+  color: inherit;
+}
+
+.by {
+  margin-top: 40px;
+  font-size: 14px;
+  opacity: 0.75;
+}
