@@ -40,7 +40,7 @@ const until = async (cond: () => boolean) => {
 
 describe("board server", () => {
   it("answers health checks", async () => {
-    const res = await fetch(`http://127.0.0.1:${PORT}/healthz`);
+    const res = await fetch(`http://127.0.0.1:${PORT}/health`);
     expect(await res.text()).toBe("ok");
   });
 

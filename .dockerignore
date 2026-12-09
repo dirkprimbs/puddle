@@ -1,0 +1,10 @@
+# Only what the Dockerfile needs goes to Cloud Build.
+*
+!Dockerfile
+!shared/
+!shared/**
+!server/
+!server/package.json
+!server/package-lock.json
+!server/src/
+!server/src/**

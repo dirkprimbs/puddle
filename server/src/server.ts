@@ -31,7 +31,7 @@ function clientIp(req: IncomingMessage): string {
 }
 
 const http = createServer((req, res) => {
-  if (req.url === "/healthz") {
+  if (req.url === "/health" || req.url === "/healthz") {
     res.writeHead(200, { "content-type": "text/plain" });
     res.end("ok");
     return;
