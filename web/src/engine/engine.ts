@@ -232,14 +232,21 @@ export class Engine {
   }
 
   /** Draw the sheet into the canvas at `rect` (CSS pixels from the top-left, scaled by dpr). */
-  render(rect: { x: number; y: number; w: number; h: number }, dpr: number): void {
+  /** Draw the sheet: its centre at (tx, ty) CSS pixels, k CSS pixels per sheet pixel, turned by angle. */
+  render(view: { k: number; angle: number; tx: number; ty: number }, dpr: number): void {
     this.renderComposite();
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    const x = rect.x * dpr, w = rect.w * dpr, h = rect.h * dpr;
-    const y = this.canvas.height - (rect.y * dpr + h);
-    this.progs.blit.use().textures({ uTex: this.composite }).f("uRect", x, y, w, h).f("uDesk", 0.86, 0.83, 0.78);
+    this.progs.blit
+      .use()
+      .textures({ uTex: this.composite })
+      .f("uT", view.tx * dpr, view.ty * dpr)
+      .f("uK", view.k * dpr)
+      .f("uRot", Math.cos(view.angle), Math.sin(view.angle))
+      .f("uCanvasH", this.canvas.height)
+      .f("uSize", SHEET_W, SHEET_H)
+      .f("uDesk", 0.86, 0.83, 0.78);
     this.draw();
   }
 

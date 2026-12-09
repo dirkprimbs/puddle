@@ -348,6 +348,29 @@ button {
   opacity: 0;
 }
 
+#fit {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px 5px 9px;
+  border-radius: 999px;
+  background: var(--tray);
+  border: 1px solid var(--line);
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  cursor: pointer;
+}
+
+#fit[hidden] {
+  display: none;
+}
+
+#fit svg {
+  width: 15px;
+  height: 15px;
+}
+
 #status {
   padding: 5px 12px;
   border-radius: 999px;

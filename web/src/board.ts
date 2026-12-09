@@ -6,6 +6,7 @@ import { PIGMENTS, swatchCss } from "./engine/pigments";
 import { BoardSocket, serverBase, type Status } from "./net/socket";
 import { OutgoingStroke, RemoteStrokes } from "./net/strokes";
 import { clampSize, singlePigment, SIZE_PRESETS, Stroke, TOOLS, type Size, type Tool } from "./tools/brush";
+import { isFitted, keepOnScreen, pinch, toScreen as viewToScreen, toSheet as viewToSheet, type Pt, type View } from "./view";
 
 const ICONS: Record<Tool, { label: string; svg: string }> = {
   wash: {
@@ -27,6 +28,9 @@ const SETTLE_AFTER_MS = 120_000;
 /** History replay: never simulate more than this many steps for one gap (40 s: everything has dried). */
 const MAX_GAP_STEPS = 2400;
 const CURSOR_EVERY_MS = 66;
+/** A finger waits this long (or until it moves) before painting, so a two-finger pinch leaves no dab. */
+const TOUCH_HOLD_MS = 90;
+const TOUCH_SLOP_PX = 10;
 
 export function startBoard(slug: string): void {
   document.getElementById("board")!.hidden = false;
@@ -58,35 +62,42 @@ export function startBoard(slug: string): void {
     throw e;
   }
 
-  // ---- layout: the sheet keeps its 3:2 shape, centred above the tray ----
+  // ---- layout: the sheet fits the window above the tray; two fingers zoom and turn it ----
 
+  const fitBtn = document.getElementById("fit") as HTMLButtonElement;
   let dpr = 1;
-  const sheetRect = { x: 0, y: 0, w: 0, h: 0 };
+  let vw = 0, vh = 0;
+  /** the sheet fitted into the window, upright */
+  let fit: View = { k: 1, angle: 0, tx: 0, ty: 0 };
+  /** what this painter sees: the fit, or their own zoom and turn */
+  let view: View = fit;
+  let fitted = true;
 
   function layout(): void {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const vw = window.innerWidth, vh = window.innerHeight;
+    vw = window.innerWidth;
+    vh = window.innerHeight;
     canvas.width = Math.round(vw * dpr);
     canvas.height = Math.round(vh * dpr);
     const margin = vw < 640 ? 6 : 18;
     const trayH = tray.offsetHeight + (vw < 640 ? 10 : 24);
     const top = margin + (vw < 640 ? 0 : 22); // room for the status pill
     const availW = vw - margin * 2, availH = vh - top - trayH;
-    const scale = Math.min(availW / SHEET_W, availH / SHEET_H);
-    sheetRect.w = SHEET_W * scale;
-    sheetRect.h = SHEET_H * scale;
-    sheetRect.x = (vw - sheetRect.w) / 2;
-    sheetRect.y = top + (availH - sheetRect.h) / 2;
+    fit = { k: Math.min(availW / SHEET_W, availH / SHEET_H), angle: 0, tx: vw / 2, ty: top + availH / 2 };
+    setView(fitted ? fit : keepOnScreen(view, vw, vh));
   }
 
-  const toSheet = (cx: number, cy: number) => ({
-    x: ((cx - sheetRect.x) / sheetRect.w) * SHEET_W,
-    y: ((cy - sheetRect.y) / sheetRect.h) * SHEET_H,
-  });
-  const toScreen = (x: number, y: number) => ({
-    x: sheetRect.x + (x / SHEET_W) * sheetRect.w,
-    y: sheetRect.y + (y / SHEET_H) * sheetRect.h,
-  });
+  function setView(v: View): void {
+    fitted = isFitted(v, fit);
+    view = fitted ? fit : v;
+    fitBtn.hidden = fitted;
+    updateCursorSize();
+  }
+
+  fitBtn.addEventListener("click", () => setView(fit));
+
+  const toSheet = (cx: number, cy: number) => viewToSheet(view, cx, cy);
+  const toScreen = (x: number, y: number) => viewToScreen(view, x, y);
 
   // ---- tray ----
 
@@ -423,13 +434,19 @@ export function startBoard(slug: string): void {
     return 0.5;
   }
 
-  function feed(s: { stroke: Stroke; out: OutgoingStroke }, e: PointerEvent): void {
+  type Live = { stroke: Stroke; out: OutgoingStroke };
+  type SheetPt = { x: number; y: number; p: number };
+
+  /** Sheet points of a pointer event, including the ones the browser coalesced. */
+  function pointsOf(e: PointerEvent): SheetPt[] {
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-    for (const ev of events.length ? events : [e]) {
-      const pt = toSheet(ev.clientX, ev.clientY);
-      const p = pressureOf(ev);
-      s.out.add(pt.x, pt.y, p);
-      const dabs = s.stroke.add({ ...pt, p });
+    return (events.length ? events : [e]).map((ev) => ({ ...toSheet(ev.clientX, ev.clientY), p: pressureOf(ev) }));
+  }
+
+  function feed(s: Live, pts: SheetPt[]): void {
+    for (const pt of pts) {
+      s.out.add(pt.x, pt.y, pt.p);
+      const dabs = s.stroke.add(pt);
       if (dabs.length) {
         engine.stamp(s.stroke.stampFor(dabs));
         if (TOOLS[s.stroke.tool].kind === "wet") lastWet = performance.now();
@@ -437,22 +454,82 @@ export function startBoard(slug: string): void {
     }
   }
 
-  canvas.addEventListener("pointerdown", (e) => {
-    const pt = toSheet(e.clientX, e.clientY);
-    if (pt.x < -20 || pt.y < -20 || pt.x > SHEET_W + 20 || pt.y > SHEET_H + 20) return;
-    canvas.setPointerCapture(e.pointerId);
+  const onSheet = (pt: Pt) => pt.x >= -20 && pt.y >= -20 && pt.x <= SHEET_W + 20 && pt.y <= SHEET_H + 20;
+
+  function beginStroke(pointerId: number, pts: SheetPt[]): void {
     const out = new OutgoingStroke(state.tool, state.pigment, currentSize());
     remote.mine.add(out.id);
     outgoing.push(out);
     const s = { stroke: new Stroke(state.tool, currentSize(), singlePigment(state.pigment)), out };
-    strokes.set(e.pointerId, s);
-    feed(s, e);
+    strokes.set(pointerId, s);
+    feed(s, pts);
+  }
+
+  function endStroke(pointerId: number): void {
+    strokes.get(pointerId)?.out.end();
+    strokes.delete(pointerId);
+  }
+
+  // ---- touch: one finger paints, two fingers zoom, turn and move the sheet ----
+
+  /** fingers on the screen, CSS pixels */
+  const touches = new Map<number, Pt>();
+  /** a finger that just landed: it paints once it moves or stays, unless a second finger joins first */
+  let pendingTouch: { id: number; start: Pt; at: number; pts: SheetPt[] } | null = null;
+  let gesture: { a: number; b: number; a0: Pt; b0: Pt; start: View } | null = null;
+  /** after a pinch, the finger left on the screen doesn't paint until all fingers are up */
+  let gestureLock = false;
+
+  function commitPending(): void {
+    if (!pendingTouch) return;
+    beginStroke(pendingTouch.id, pendingTouch.pts);
+    pendingTouch = null;
+  }
+
+  function startGesture(): void {
+    pendingTouch = null;
+    // A stroke the first finger already started ends here.
+    for (const id of touches.keys()) endStroke(id);
+    const [a, b] = [...touches.keys()];
+    gesture = { a, b, a0: { ...touches.get(a)! }, b0: { ...touches.get(b)! }, start: view };
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch") {
+      canvas.setPointerCapture(e.pointerId);
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size >= 2) {
+        if (!gesture) startGesture();
+      } else if (!gestureLock) {
+        const pts = pointsOf(e);
+        if (onSheet(pts[0])) pendingTouch = { id: e.pointerId, start: { x: e.clientX, y: e.clientY }, at: performance.now(), pts };
+      }
+      return;
+    }
+    const pts = pointsOf(e);
+    if (!onSheet(pts[0])) return;
+    canvas.setPointerCapture(e.pointerId);
+    beginStroke(e.pointerId, pts);
   });
 
   canvas.addEventListener("pointermove", (e) => {
     moveCursor(e);
+    if (e.pointerType === "touch") {
+      if (!touches.has(e.pointerId)) return;
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (gesture) {
+        const a1 = touches.get(gesture.a), b1 = touches.get(gesture.b);
+        if (a1 && b1) setView(keepOnScreen(pinch(gesture.start, gesture.a0, gesture.b0, a1, b1, fit.k), vw, vh));
+        return;
+      }
+      if (pendingTouch?.id === e.pointerId) {
+        pendingTouch.pts.push(...pointsOf(e));
+        if (Math.hypot(e.clientX - pendingTouch.start.x, e.clientY - pendingTouch.start.y) > TOUCH_SLOP_PX) commitPending();
+        return;
+      }
+    }
     const s = strokes.get(e.pointerId);
-    if (s) feed(s, e);
+    if (s) feed(s, pointsOf(e));
     if (e.pointerType !== "touch" || s) {
       const pt = toSheet(e.clientX, e.clientY);
       if (pt.x >= 0 && pt.y >= 0 && pt.x <= SHEET_W && pt.y <= SHEET_H) pendingCursor = pt;
@@ -469,10 +546,25 @@ export function startBoard(slug: string): void {
 
   for (const type of ["pointerup", "pointercancel"] as const) {
     canvas.addEventListener(type, (e) => {
-      strokes.get(e.pointerId)?.out.end();
-      strokes.delete(e.pointerId);
+      if (e.pointerType === "touch") {
+        touches.delete(e.pointerId);
+        if (pendingTouch?.id === e.pointerId) {
+          // A quick tap still leaves a dab.
+          if (type === "pointerup") commitPending();
+          pendingTouch = null;
+        }
+        if (gesture && (e.pointerId === gesture.a || e.pointerId === gesture.b)) {
+          gesture = null;
+          gestureLock = true;
+        }
+        if (touches.size === 0) gestureLock = false;
+      }
+      endStroke(e.pointerId);
     });
   }
+
+  // Safari's own pinch gestures would zoom the page.
+  for (const type of ["gesturestart", "gesturechange"]) document.addEventListener(type, (e) => e.preventDefault());
 
   canvas.addEventListener("pointerleave", () => (cursorEl.style.opacity = "0"));
 
@@ -489,7 +581,7 @@ export function startBoard(slug: string): void {
   );
 
   function updateCursorSize(): void {
-    const r = TOOLS[state.tool].radius * currentSize() * (sheetRect.w / SHEET_W);
+    const r = TOOLS[state.tool].radius * currentSize() * view.k;
     const d = Math.max(6, r * 2);
     cursorEl.style.width = cursorEl.style.height = `${d}px`;
   }
@@ -537,7 +629,8 @@ export function startBoard(slug: string): void {
     } else {
       acc = 0;
     }
-    engine.render(sheetRect, dpr);
+    if (pendingTouch && now - pendingTouch.at > TOUCH_HOLD_MS) commitPending();
+    engine.render(view, dpr);
 
     for (const p of peers.values()) {
       const visible = p.seen > 0 && now - p.seen < 4000;

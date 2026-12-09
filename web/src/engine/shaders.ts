@@ -296,20 +296,33 @@ void main() {
   o = vec4(toSrgb(R), 1.0);
 }`;
 
-/** Sheet onto the screen, letterboxed on a desk colour with a soft shadow. */
+/** Sheet onto the screen, zoomed and turned, on a desk colour with a soft shadow. */
 export const BLIT_FS = `${HEADER}
 uniform sampler2D uTex;
-uniform vec4 uRect;   // x, y, w, h in canvas pixels (bottom-left origin)
+uniform vec2 uT;      // sheet centre on screen, device pixels from the top-left
+uniform float uK;     // device pixels per sheet pixel
+uniform vec2 uRot;    // cos, sin of the sheet's turn
+uniform float uCanvasH;
+uniform vec2 uSize;   // sheet size in sheet pixels
 uniform vec3 uDesk;
 out vec4 o;
+// screen (device px, top-left origin) -> sheet pixels
+vec2 toSheet(vec2 p) {
+  vec2 d = p - uT;
+  return vec2(uRot.x * d.x + uRot.y * d.y, -uRot.y * d.x + uRot.x * d.y) / uK + uSize * 0.5;
+}
 void main() {
-  vec2 uv = (gl_FragCoord.xy - uRect.xy) / uRect.zw;
-  if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0) {
-    o = texture(uTex, uv);
-    return;
-  }
-  vec2 px = (gl_FragCoord.xy - uRect.xy - vec2(6.0, -8.0));
-  vec2 dq = max(max(-px, px - uRect.zw), 0.0);
+  vec2 p = vec2(gl_FragCoord.x, uCanvasH - gl_FragCoord.y);
+  vec2 s = toSheet(p);
+  // shadow: the sheet shifted a little right and down on screen
+  vec2 sh = toSheet(p - vec2(6.0, 8.0));
+  vec2 dq = max(max(-sh, sh - uSize), 0.0) * uK;
   float shadow = exp(-length(dq) / 14.0) * 0.22;
-  o = vec4(uDesk * (1.0 - shadow), 1.0);
+  vec4 desk = vec4(uDesk * (1.0 - shadow), 1.0);
+  // distance inside the sheet's edge in device pixels, for a smooth border at any angle
+  vec2 inside = min(s, uSize - s) * uK;
+  float cover = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+  if (cover <= 0.0) { o = desk; return; }
+  vec2 uv = clamp(vec2(s.x, uSize.y - s.y) / uSize, 0.0, 1.0);
+  o = mix(desk, texture(uTex, uv), cover);
 }`;
