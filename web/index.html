@@ -4,20 +4,59 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <title>Puddle</title>
-    <link rel="stylesheet" href="./src/style.css" />
+    <meta name="description" content="A watercolor sheet everyone with the link can paint on." />
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <canvas id="sheet"></canvas>
-    <div id="cursor" aria-hidden="true"></div>
-    <nav id="tray" aria-label="Tools">
-      <div class="group" id="tools" role="radiogroup" aria-label="Tool"></div>
-      <div class="group" id="swatches" role="radiogroup" aria-label="Colour"></div>
-      <div class="group" id="sizes" role="radiogroup" aria-label="Size"></div>
-      <div class="group">
-        <button id="save" type="button" title="Save the painting as a PNG">Save</button>
+    <main id="landing" hidden>
+      <h1>Puddle</h1>
+      <p class="lede">A watercolor sheet everyone with the link can paint on.<br />No eraser. Paint dries. The sheet dries up after a while.</p>
+      <button id="new-sheet" type="button" class="primary">New sheet</button>
+      <form id="own-name">
+        <label for="own-slug">or name your own</label>
+        <span class="slug-row">
+          <span class="prefix">…/b/</span>
+          <input id="own-slug" name="slug" autocomplete="off" spellcheck="false" placeholder="thursday-meetup" maxlength="48" />
+          <button type="submit">Go</button>
+        </span>
+        <span id="own-error" class="hint" hidden>Lower-case letters, digits and hyphens, at least 3 characters.</span>
+      </form>
+    </main>
+
+    <div id="board" hidden>
+      <canvas id="sheet"></canvas>
+      <div id="cursors" aria-hidden="true"></div>
+      <div id="cursor" aria-hidden="true"></div>
+      <div id="topbar">
+        <label id="me-chip" title="Your name, as the others see it. Click to change: letters, digits, spaces and hyphens, up to 15.">
+          <i id="me-dot"></i>
+          <input id="me" maxlength="15" autocomplete="off" spellcheck="false" aria-label="Your name (letters, digits, spaces and hyphens, up to 15)" />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1.2-4.6L16 4.6a2 2 0 0 1 2.8 0l.6.6a2 2 0 0 1 0 2.8L8.6 18.8z"/></svg>
+        </label>
+        <div id="status" role="status"></div>
       </div>
-    </nav>
+      <nav id="tray" aria-label="Tools">
+        <div class="group" id="tools" role="radiogroup" aria-label="Tool"></div>
+        <div class="group" id="swatches" role="radiogroup" aria-label="Colour"></div>
+        <div class="group" id="sizes" role="radiogroup" aria-label="Size"></div>
+        <div class="group">
+          <button id="save" type="button" title="Save the painting as a PNG">Save</button>
+        </div>
+        <div class="group" id="host-tools" hidden>
+          <button id="clear" type="button" title="Host only: wipe the sheet for everyone">Clear</button>
+        </div>
+      </nav>
+      <div id="toast" role="status" hidden></div>
+      <div id="notice" hidden>
+        <p id="notice-text"></p>
+        <p class="actions">
+          <button id="notice-save" type="button">Save the painting</button>
+          <a id="notice-new" href="../">Start a new sheet</a>
+        </p>
+      </div>
+    </div>
+
     <p id="error" hidden></p>
-    <script type="module" src="./src/main.ts"></script>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

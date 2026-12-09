@@ -1,8 +1,9 @@
 import { makeTexture, PingPong, Program, Targets } from "./gl";
 import { BLIT_FS, COMPOSITE_FS, DAB_PENCIL_FS, DAB_WET_FS, EDGE_FS, FLOW_FS, MAX_DABS, PAPER_FS, SETTLE_FS } from "./shaders";
 
-export const SHEET_W = 1200;
-export const SHEET_H = 800;
+import { SHEET_H, SHEET_W } from "../../../shared/protocol.ts";
+
+export { SHEET_H, SHEET_W };
 
 /** One brush stamp in sheet coordinates (y down from the top). */
 export interface Dab {

@@ -1,13 +1,13 @@
 // Turns pointer movement into evenly spaced dabs and knows each tool's character.
 // Pure logic, no WebGL, so it can be tested and later replayed from the network.
 
+import { SIZE_MAX, SIZE_MIN, TOOL_NAMES } from "../../../shared/protocol.ts";
 import type { Dab, Stamp } from "../engine/engine";
 
-export type Tool = "wash" | "water" | "pencil";
+export type Tool = (typeof TOOL_NAMES)[number];
+export { SIZE_MAX, SIZE_MIN };
 /** Brush size as a multiple of the tool's base radius. */
 export type Size = number;
-export const SIZE_MIN = 0.3;
-export const SIZE_MAX = 3;
 /** The three size buttons: small, medium, large. */
 export const SIZE_PRESETS = [0.45, 1, 2];
 
