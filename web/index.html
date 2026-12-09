@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Puddle</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="sheet"></canvas>
+    <div id="cursor" aria-hidden="true"></div>
+    <nav id="tray" aria-label="Tools">
+      <div class="group" id="tools" role="radiogroup" aria-label="Tool"></div>
+      <div class="group" id="swatches" role="radiogroup" aria-label="Colour"></div>
+      <div class="group" id="sizes" role="radiogroup" aria-label="Size"></div>
+      <div class="group">
+        <button id="save" type="button" title="Save the painting as a PNG">Save</button>
+      </div>
+    </nav>
+    <p id="error" hidden></p>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

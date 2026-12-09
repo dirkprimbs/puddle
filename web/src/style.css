@@ -1,0 +1,167 @@
+:root {
+  --desk: #e2d9cb;
+  --ink: #3b3530;
+  --tray: rgba(250, 246, 238, 0.92);
+  --line: rgba(59, 53, 48, 0.14);
+  font-family: ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif;
+  color: var(--ink);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--desk);
+  overscroll-behavior: none;
+}
+
+#sheet {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  touch-action: none;
+  cursor: none;
+}
+
+#cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  border: 1.5px solid rgba(59, 53, 48, 0.55);
+  border-radius: 50%;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+#tray {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  background: var(--tray);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: 0 6px 24px rgba(59, 53, 48, 0.12);
+  max-width: calc(100vw - 16px);
+  overflow-x: auto;
+}
+
+.group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group + .group {
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tool {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+
+.tool svg {
+  width: 26px;
+  height: 26px;
+}
+
+.tool[aria-checked="true"] {
+  background: rgba(59, 53, 48, 0.1);
+}
+
+.swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  transition: transform 0.12s;
+}
+
+.swatch[aria-checked="true"] {
+  transform: scale(1.18);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.08),
+    0 0 0 2.5px var(--tray),
+    0 0 0 4px var(--ink);
+}
+
+.size {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 44px;
+}
+
+.size span {
+  display: block;
+  border-radius: 50%;
+  background: var(--ink);
+  opacity: 0.35;
+}
+
+.size[aria-checked="true"] span {
+  opacity: 0.9;
+}
+
+#save {
+  padding: 10px 14px;
+  border-radius: 999px;
+  font-size: 15px;
+}
+
+#save:hover,
+.tool:hover {
+  background: rgba(59, 53, 48, 0.07);
+}
+
+#error {
+  position: fixed;
+  inset: 40% 10% auto;
+  text-align: center;
+  font-size: 18px;
+}
+
+@media (max-width: 640px) {
+  #tray {
+    gap: 8px;
+    padding: 6px 10px;
+    bottom: 6px;
+  }
+  .group + .group {
+    padding-left: 8px;
+  }
+  .swatch {
+    width: 24px;
+    height: 24px;
+  }
+  .tool {
+    width: 38px;
+    height: 38px;
+  }
+}
