@@ -1,0 +1,28 @@
+# Puddle
+
+A watercolour sheet that everyone with the link paints on together, made for video calls and meetups. Colours run, mix and dry like real paint. There's no eraser, and the sheet dries up after a while.
+
+Live at https://apps.primbs.ca/puddle/
+
+## On purpose, kept small
+
+Puddle is deliberately simple and covers one scenario only: a low-effort way to have some low-key fun together. It does not save or manage files, and it isn't meant to be an editor of any kind. Sheets live in the server's memory and are thrown away after 2 hours of quiet (24 hours at most). There are no accounts, no history and no undo. Feature requests that move it toward a drawing app will probably be declined.
+
+## How it's built
+
+- `web/`: the page (Vite, TypeScript, WebGL2). The paint simulation is in `src/engine/` and mixes pigments with Kubelka-Munk.
+- `server/`: a small Node server using `ws` that relays strokes between the painters on a sheet. Boards are kept in memory.
+- `shared/`: the wire format and the word lists for sheet names, used by both.
+
+## Run it locally
+
+```sh
+(cd server && npm install && npm start)   # board server on :8790
+(cd web && npm install && npm run dev)    # page at http://localhost:5199/puddle/
+```
+
+`npm test` runs the tests in either folder. `server/deploy.sh` and `deploy.sh` are the scripts for my own setup (Cloud Run and apps.primbs.ca). Change them to suit yours.
+
+## License
+
+MIT
