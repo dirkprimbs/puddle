@@ -8,3 +8,9 @@
 !server/package-lock.json
 !server/src/
 !server/src/**
+
+# Re-including server/ above brings back all of it: drop what the image never uses.
+server/node_modules/
+server/test/
+server/deploy.sh
+server/tsconfig.json
