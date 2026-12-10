@@ -29,16 +29,14 @@ function setup() {
 }
 
 describe("host actions and waves", () => {
-  it("lets only the host tilt, dry and hand out prompts, to everyone", () => {
+  it("lets only the host dry the sheet and hand out prompts, to everyone", () => {
     const { b, h, o, ph, po } = setup();
-    b.receiveText(po.id, JSON.stringify({ type: "tilt" }));
-    expect(o.json().some((m) => m.type === "tilt")).toBe(false);
-    b.receiveText(ph.id, JSON.stringify({ type: "tilt" }));
+    b.receiveText(po.id, JSON.stringify({ type: "dry" }));
+    expect(o.json().some((m) => m.type === "dry")).toBe(false);
     b.receiveText(ph.id, JSON.stringify({ type: "dry" }));
     b.receiveText(ph.id, JSON.stringify({ type: "prompt" }));
     for (const c of [h, o]) {
       const types = c.json().map((m) => m.type);
-      expect(types).toContain("tilt");
       expect(types).toContain("dry");
       const p = c.json().find((m) => m.type === "prompt");
       expect(PROMPTS).toContain(p.text);
@@ -47,12 +45,12 @@ describe("host actions and waves", () => {
 
   it("doesn't repeat a host action too quickly", () => {
     const { t, b, o, ph } = setup();
-    b.receiveText(ph.id, JSON.stringify({ type: "tilt" }));
-    b.receiveText(ph.id, JSON.stringify({ type: "tilt" }));
-    expect(o.json().filter((m) => m.type === "tilt")).toHaveLength(1);
+    b.receiveText(ph.id, JSON.stringify({ type: "dry" }));
+    b.receiveText(ph.id, JSON.stringify({ type: "dry" }));
+    expect(o.json().filter((m) => m.type === "dry")).toHaveLength(1);
     t.advance(3000);
-    b.receiveText(ph.id, JSON.stringify({ type: "tilt" }));
-    expect(o.json().filter((m) => m.type === "tilt")).toHaveLength(2);
+    b.receiveText(ph.id, JSON.stringify({ type: "dry" }));
+    expect(o.json().filter((m) => m.type === "dry")).toHaveLength(2);
   });
 
   it("tells newcomers the current prompt, for a while", () => {

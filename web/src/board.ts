@@ -58,9 +58,6 @@ const TOUCH_HOLD_MS = 90;
 const TOUCH_SLOP_PX = 10;
 /** Two fingers that land and lift within this long, barely moving, wave at the others. */
 const WAVE_TAP_MS = 300;
-/** The host's tilt: how long the sheet stays tilted, and how steep. */
-const TILT_MS = 4000;
-const TILT_STRENGTH = 0.6;
 /** The host's hair dryer: this long at this many times the drying speed, then everything settles. */
 const DRYER_MS = 1500;
 const DRYER_BOOST = 12;
@@ -425,7 +422,7 @@ export function startBoard(slug: string): void {
     toastTimer = window.setTimeout(() => (el.hidden = true), 3500);
   }
 
-  // ---- host: a prompt, tilting the sheet, the hair dryer ----
+  // ---- host: a prompt, the hair dryer ----
 
   const hostBtn = document.getElementById("host-btn") as HTMLButtonElement;
   const hostMenu = document.getElementById("host-menu")!;
@@ -447,7 +444,6 @@ export function startBoard(slug: string): void {
   });
   for (const [id, type] of [
     ["prompt-btn", "prompt"],
-    ["tilt-btn", "tilt"],
     ["dry-btn", "dry"],
   ] as const) {
     document.getElementById(id)!.addEventListener("click", () => {
@@ -468,22 +464,6 @@ export function startBoard(slug: string): void {
   }
   promptEl.addEventListener("click", () => (promptEl.hidden = true));
 
-  /** Wet paint runs towards the bottom of the sheet until then (performance.now()). */
-  let tiltUntil = 0;
-  let tiltStrength = TILT_STRENGTH;
-  let tilted = false;
-  function applyTilt(now: number): void {
-    if (!engine.setTilt) return;
-    if (now < tiltUntil) {
-      // Tip the sheet over a moment, hold it, and lay it flat again.
-      const u = 1 - (tiltUntil - now) / TILT_MS;
-      engine.setTilt(0, tiltStrength * Math.min(1, 1.6 * Math.sin(Math.PI * u)));
-      tilted = true;
-    } else if (tilted) {
-      engine.setTilt(0, 0);
-      tilted = false;
-    }
-  }
   /** The hair dryer runs until then. */
   let dryerUntil = 0;
 
@@ -524,8 +504,8 @@ export function startBoard(slug: string): void {
     base: SnapshotFrame | null;
     chunks: StampedChunk[];
     points: number;
-    /** the host tilting the sheet or drying it, by board time */
-    events: { time: number; type: "tilt" | "dry" }[];
+    /** the host's hair dryer, by board time */
+    events: { time: number; type: "dry" }[];
   };
   const emptyRecording = (base: SnapshotFrame | null = null): Recording => ({ base, chunks: [], points: 0, events: [] });
   let recording = emptyRecording();
@@ -543,16 +523,14 @@ export function startBoard(slug: string): void {
 
   let dried = false;
   let lapse: {
-    /** strokes, and the host's tilts and hair dryer, in order */
-    chunks: (StampedChunk | { time: number; type: "tilt" | "dry" })[];
+    /** strokes, and the host's hair dryer, in order */
+    chunks: (StampedChunk | { time: number; type: "dry" })[];
     /** when each chunk plays, ms into the time-lapse before speeding up */
     at: number[];
     /** the paint dries at once before this chunk */
     dryFirst: boolean[];
     i: number;
     start: number;
-    /** the last frame's time; the time-lapse clock stands still while the sheet is tilted */
-    last: number;
     rate: number;
     strokes: RemoteStrokes;
   } | null = null;
@@ -591,28 +569,21 @@ export function startBoard(slug: string): void {
     engine.clear();
     remote.reset();
     if (recording.base) await engine.loadSnapshot(recording.base).catch(() => {});
-    lapse = { chunks, at, dryFirst, i: 0, start: performance.now(), last: performance.now(), rate: Math.max(1, t / TIMELAPSE_MS), strokes: new RemoteStrokes(engine) };
+    lapse = { chunks, at, dryFirst, i: 0, start: performance.now(), rate: Math.max(1, t / TIMELAPSE_MS), strokes: new RemoteStrokes(engine) };
   }
 
   function playTimelapse(now: number): void {
     if (!lapse) return;
-    // A tilt plays out in full, as it did, before the story moves on.
-    if (now < tiltUntil) lapse.start += now - lapse.last;
-    lapse.last = now;
     const t = (now - lapse.start) * lapse.rate;
     const t0 = performance.now();
     while (lapse.i < lapse.chunks.length && lapse.at[lapse.i] <= t && performance.now() - t0 < REPLAY_BUDGET_MS) {
       if (lapse.dryFirst[lapse.i]) engine.fastDry();
       const c = lapse.chunks[lapse.i++];
       if (!("type" in c)) lapse.strokes.replay(c);
-      else if (c.type === "dry") dryerUntil = now + DRYER_MS / Math.min(lapse.rate, 3);
-      else {
-        tiltStrength = TILT_STRENGTH;
-        tiltUntil = now + TILT_MS;
-      }
+      else dryerUntil = now + DRYER_MS / Math.min(lapse.rate, 3);
     }
-    // Done once everything has played and the last tilt or hair dryer is over.
-    if (lapse.i < lapse.chunks.length || now < tiltUntil || now < dryerUntil) return;
+    // Done once everything has played and the hair dryer is off.
+    if (lapse.i < lapse.chunks.length || now < dryerUntil) return;
     lapse = null;
     engine.fastDry();
     document.getElementById("notice-text")!.textContent = "This sheet has dried up.";
@@ -741,12 +712,6 @@ export function startBoard(slug: string): void {
         case "prompt":
           showPrompt(msg.text);
           break;
-        case "tilt":
-          tiltUntil = performance.now() + TILT_MS;
-          tiltStrength = TILT_STRENGTH;
-          recording.events.push({ time: boardNow(), type: "tilt" });
-          toast(isHost ? "Tilting the sheet: wet paint runs down." : "The host tilted the sheet: wet paint runs down.");
-          break;
         case "dry":
           dryerUntil = performance.now() + DRYER_MS;
           recording.events.push({ time: boardNow(), type: "dry" });
@@ -860,7 +825,8 @@ export function startBoard(slug: string): void {
 
   function feed(s: Live, pts: SheetPt[]): void {
     for (const pt of pts) {
-      const dabs = s.stroke.add(s.out.add(pt.x, pt.y, pt.p));
+      s.out.add(pt.x, pt.y, pt.p);
+      const dabs = s.stroke.add(pt);
       if (dabs.length) engine.stamp(s.stroke.stampFor(dabs));
     }
   }
@@ -1081,7 +1047,6 @@ export function startBoard(slug: string): void {
     if (!catchingUp()) remote.tick(now);
 
     playTimelapse(now);
-    applyTilt(now);
     // The hair dryer, or the time-lapse's fast clock, dry the paint faster.
     const boost = now < dryerUntil ? DRYER_BOOST : lapse ? Math.min(8, lapse.rate) : 1;
     if (dryerUntil && now >= dryerUntil) {
@@ -1162,11 +1127,6 @@ export function startBoard(slug: string): void {
       for (let i = 0; i < n; i++) engine.step();
     },
     clear: () => engine.clear(),
-    /** Tilt this sheet only, for tuning: puddle.tilt(0.02). */
-    tilt(strength = TILT_STRENGTH) {
-      tiltStrength = strength;
-      tiltUntil = performance.now() + TILT_MS;
-    },
     info: () => ({ ...engine.info(), catchingUp: catchingUp(), keeper: isKeeper, simpleBecause }),
     setQuality: (q: Quality) => gl?.setQuality(q),
     /** Send a snapshot now if this browser is the keeper (tests). */

@@ -291,8 +291,6 @@ export type ServerControl =
   | { type: "clear"; clearSeq: number }
   /** you (don't) keep the sheet's snapshot up to date for late joiners */
   | { type: "keeper"; on: boolean }
-  /** the host lifted the top edge: wet paint runs down for a while */
-  | { type: "tilt" }
   /** the host's hair dryer: wet paint dries now */
   | { type: "dry" }
   /** something to paint, from the host */
@@ -309,8 +307,7 @@ export type ClientControl =
   | { type: "host"; secret: string }
   /** host only: wipe the sheet for everyone */
   | { type: "clear" }
-  /** host only: tilt the sheet, dry it, hand out a prompt */
-  | { type: "tilt" }
+  /** host only: dry the sheet, hand out a prompt */
   | { type: "dry" }
   | { type: "prompt" }
   /** wave at a spot (sheet pixels) */

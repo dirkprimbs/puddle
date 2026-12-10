@@ -208,23 +208,16 @@ uniform sampler2D uW, uWetA, uWetB, uPaper, uEdge;
 uniform vec2 uSize;
 uniform float uFlow, uGrav, uEvap, uEdgeEvap, uWet, uSpread, uCarry, uDrift;
 uniform float uK; // simulated time per step, in 1/60 s
-uniform vec2 uTilt; // downhill slope per cell while the host tilts the sheet (0 otherwise)
 layout(location = 0) out vec4 oW;
 layout(location = 1) out vec4 oA;
 layout(location = 2) out vec4 oB;
 ${DITHER}
-// o: the step from cell a to cell b
-float flux(float wa, float ha, float wb, float hb, vec2 o) {
+float flux(float wa, float ha, float wb, float hb) {
   if (wa < uWet * 0.5) return 0.0;
-  float d = (wa + uGrav * ha) - (wb + uGrav * hb) + dot(o, uTilt);
+  float d = (wa + uGrav * ha) - (wb + uGrav * hb);
   if (d <= 0.0) return 0.0;
-  // A tilted sheet lets water run out onto dry paper: drips.
-  float spread = uSpread * (1.0 - 0.9 * clamp(length(uTilt) / 0.2, 0.0, 1.0));
-  float gate = wb > uWet ? 1.0 : smoothstep(spread, spread * 2.0, wa) * 0.5;
-  // Downhill on a tilted sheet a cell may pass on more of its water, so paint
-  // runs at a visible pace (the four outflows still stay below what it holds).
-  float cap = 0.2 + 0.3 * clamp(dot(o, uTilt) / 0.3, 0.0, 1.0);
-  return min(uFlow * uK * d * gate, wa * cap);
+  float gate = wb > uWet ? 1.0 : smoothstep(uSpread, uSpread * 2.0, wa) * 0.5;
+  return min(uFlow * uK * d * gate, wa * 0.2);
 }
 
 void main() {
@@ -246,8 +239,8 @@ void main() {
     float wn = texelFetch(uW, q, 0).r;
     float hn = texelFetch(uPaper, q, 0).r;
     if (wn > uWet) wetN += 1.0;
-    float fo = flux(w0, h0, wn, hn, vec2(offs[k]));
-    float fi = flux(wn, hn, w0, h0, -vec2(offs[k]));
+    float fo = flux(w0, h0, wn, hn);
+    float fi = flux(wn, hn, w0, h0);
     w += fi - fo;
     vec4 An = texelFetch(uWetA, q, 0);
     vec4 Bn = texelFetch(uWetB, q, 0);

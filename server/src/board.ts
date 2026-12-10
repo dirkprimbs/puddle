@@ -98,7 +98,7 @@ export class Board {
   /** seq at the last clear */
   private clearSeq = 0;
   private lastClear = -Infinity;
-  /** last time of each host action (tilt, dry, prompt) */
+  /** last time of each host action (dry, prompt) */
   private lastHostAction = new Map<string, number>();
   private prompt: { text: string; at: number } | null = null;
 
@@ -254,7 +254,6 @@ export class Board {
       case "clear":
         if (client.isHost) this.clear();
         return true;
-      case "tilt":
       case "dry":
       case "prompt":
         if (client.isHost) this.hostAction(msg.type);
@@ -313,8 +312,8 @@ export class Board {
     return true;
   }
 
-  /** Host only: tilt, dry or a prompt, for everyone (not too often). */
-  private hostAction(kind: "tilt" | "dry" | "prompt"): void {
+  /** Host only: the hair dryer or a prompt, for everyone (not too often). */
+  private hostAction(kind: "dry" | "prompt"): void {
     const t = this.now();
     if (t - (this.lastHostAction.get(kind) ?? -Infinity) < LIMITS.hostActionEveryMs) return;
     this.lastHostAction.set(kind, t);

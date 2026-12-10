@@ -163,8 +163,6 @@ export class Engine implements PaintEngine {
   /** the picture's resolution relative to the sheet */
   private picture = 1;
   private paper: Paper;
-  /** downhill slope per simulation cell while the sheet is tilted (sheet y down) */
-  private tilt = { x: 0, y: 0 };
   private seed: number;
 
   constructor(
@@ -528,7 +526,6 @@ export class Engine implements PaintEngine {
       .f("uCarry", P.carry)
       .f("uDrift", P.drift)
       .f("uK", this.k)
-      .f("uTilt", this.tilt.x * this.k, -this.tilt.y * this.k)
       .f("uDither", dither)
       .f("uDitherBias", this.ditherBias)
       .f("uSeed", this.seq / 1000);
@@ -589,11 +586,6 @@ export class Engine implements PaintEngine {
       this.gl.drawArrays(this.gl.TRIANGLES, 0, verts);
       for (const f of fields) for (let i = 0; i < todo.length; i++) if (todo[i]) f.diverged[i] = 0;
     }
-  }
-
-  /** Tilt the sheet: a downhill slope (sheet directions, y down), 0 to stop. */
-  setTilt(x: number, y: number): void {
-    this.tilt = { x, y };
   }
 
   /** Catching up on history: let what's wet dry quickly, then settle everything that's left. */
