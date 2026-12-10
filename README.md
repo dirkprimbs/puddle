@@ -1,5 +1,7 @@
 # Puddle
 
+![A Puddle sheet with overlapping watercolour washes in blue, yellow, pink, red, teal and green that have run into each other, another painter's cursor labelled Sparrow, and the toolbar with brushes, colours and sizes](docs/screenshot.jpg)
+
 A watercolour sheet that everyone with the link paints on together, made for video calls and meetups. Colours run, mix and dry like real paint. There's no eraser, and the sheet dries up after a while.
 
 Live at https://apps.primbs.ca/puddle/
