@@ -241,6 +241,72 @@ button {
   background: #514942;
 }
 
+/* Intro video: a click-to-play facade, the iframe only arrives on play. */
+#intro {
+  width: min(480px, 100%);
+  margin: 18px 0 0;
+}
+
+#intro figcaption {
+  margin-top: 8px;
+  font-size: 14px;
+  opacity: 0.7;
+}
+
+.yt-facade {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: pointer;
+  background: #000;
+  box-shadow: 0 2px 14px rgba(59, 53, 48, 0.18);
+}
+
+.yt-facade .yt-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.yt-facade .yt-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 68px;
+  height: 48px;
+  border-radius: 12px;
+  background: rgba(20, 20, 20, 0.75);
+  transition: background 0.15s ease;
+}
+
+.yt-facade:hover .yt-play,
+.yt-facade:focus-visible .yt-play {
+  background: #4b5fa8;
+}
+
+.yt-facade .yt-play::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-40%, -50%);
+  border-style: solid;
+  border-width: 11px 0 11px 19px;
+  border-color: transparent transparent transparent #fff;
+}
+
+.yt-facade iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
 #own-name {
   display: flex;
   flex-direction: column;

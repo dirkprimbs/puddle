@@ -21,6 +21,14 @@
         </span>
         <span id="own-error" class="hint" hidden>Lower-case letters, digits and hyphens, at least 3 characters.</span>
       </form>
+      <!-- Click-to-play: nothing loads from YouTube until someone presses play (landing.ts). -->
+      <figure id="intro">
+        <div class="yt-facade" data-yt="UNezXjrAWZ8" role="button" tabindex="0" aria-label="Play the introduction video (YouTube)">
+          <img class="yt-thumb" src="/intro-thumb.webp" width="960" height="540" loading="lazy" alt="Puddle: paint together, live" />
+          <span class="yt-play" aria-hidden="true"></span>
+        </div>
+        <figcaption>A quick look: one sheet, five painters. Plays from YouTube.</figcaption>
+      </figure>
       <section id="recent" aria-labelledby="recent-title" hidden>
         <h2 id="recent-title">Back to a sheet</h2>
         <ul id="recent-list"></ul>

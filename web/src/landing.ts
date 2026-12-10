@@ -14,6 +14,7 @@ export function startLanding(base: string): void {
 
   document.getElementById("new-sheet")!.addEventListener("click", () => go(randomSlug()));
   showRecent(base);
+  wireVideoFacades();
 
   const form = document.getElementById("own-name") as HTMLFormElement;
   const input = document.getElementById("own-slug") as HTMLInputElement;
@@ -33,6 +34,34 @@ export function startLanding(base: string): void {
     }
     go(slug);
   });
+}
+
+/**
+ * Swap a YouTube facade for the real player only when someone presses play,
+ * so a plain visit sends nothing to YouTube (same approach as the blog engine).
+ */
+function wireVideoFacades(): void {
+  const play = (el: HTMLElement) => {
+    const id = el.dataset.yt;
+    if (!id || el.dataset.loaded) return;
+    el.dataset.loaded = "1";
+    const iframe = document.createElement("iframe");
+    iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+    iframe.allowFullscreen = true;
+    iframe.title = "YouTube video player";
+    iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1`;
+    el.removeAttribute("role");
+    el.removeAttribute("tabindex");
+    el.replaceChildren(iframe);
+  };
+  for (const el of document.querySelectorAll<HTMLElement>(".yt-facade")) {
+    el.addEventListener("click", () => play(el));
+    el.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      play(el);
+    });
+  }
 }
 
 /** "dries in 1 h 20 min" */
