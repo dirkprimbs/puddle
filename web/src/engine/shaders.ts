@@ -55,7 +55,8 @@ export const PAPER_FS = `${HEADER}
 uniform float uSeed;
 uniform float uScale; // simulation cells per sheet pixel: 1 or 0.5
 uniform float uGrain; // size of the paper's texture: 1 cold-press, more is rougher
-out vec4 o;
+uniform float uSurface; // 0 cold-press, 1 felt, 2 cotton rag, 3 handmade, 4 laid
+out vec4 o; // r: height, g: dark flecks in the paper (0 none)
 
 float hash(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031 + uSeed);
@@ -79,24 +80,93 @@ float worley(vec2 p) {
   }
   return sqrt(d);
 }
-float height(vec2 p) {
-  p /= uGrain;
-  // Cold-press: rounded bumps, a finer tooth on top, slow cockling underneath.
+// Cold-press: rounded bumps, a finer tooth on top, slow cockling underneath.
+float coldPress(vec2 p) {
   float bumps = 1.0 - worley(p / 7.5);
   float tooth = vnoise(p / 1.7) * 0.6 + vnoise(p / 3.3) * 0.4;
   float felt = vnoise(vec2(p.x / 26.0, p.y / 5.0)) * 0.5 + vnoise(vec2(p.x / 6.0, p.y / 22.0)) * 0.5;
   float cockle = vnoise(p / 170.0);
-  return clamp(bumps * 0.5 + tooth * 0.22 + felt * 0.13 + cockle * 0.15, 0.0, 1.0);
+  return bumps * 0.5 + tooth * 0.22 + felt * 0.13 + cockle * 0.15;
+}
+// Felt: soft mottling drawn out along the sheet's height, as the felt left it.
+float felt(vec2 p) {
+  float streaks = vnoise(vec2(p.x / 9.0, p.y / 34.0)) * 0.4 + vnoise(vec2(p.x / 20.0, p.y / 70.0)) * 0.25;
+  float tooth = vnoise(vec2(p.x / 2.5, p.y / 6.0)) * 0.14 + vnoise(p / 1.6) * 0.1;
+  return streaks + tooth + vnoise(p / 170.0) * 0.11;
+}
+// Cotton rag: a soft tooth with fibres lying every which way on top.
+float rag(vec2 p) {
+  float base = (1.0 - worley(p / 6.0)) * 0.24 + vnoise(p / 2.0) * 0.16 + vnoise(p / 4.0) * 0.14 + vnoise(p / 12.0) * 0.12 + vnoise(p / 160.0) * 0.1;
+  float f = 0.0;
+  vec2 cell = floor(p / 22.0);
+  for (int y = -1; y <= 1; y++)
+  for (int x = -1; x <= 1; x++)
+  for (int k = 0; k < 3; k++) {
+    vec2 g = cell + vec2(x, y);
+    vec2 s = g * 1.37 + float(k) * 7.13;
+    vec2 c = (g + vec2(hash(s), hash(s + 3.1))) * 22.0;
+    float ang = hash(s + 5.7) * 3.14159;
+    vec2 dir = vec2(cos(ang), sin(ang));
+    float len = 3.0 + hash(s + 9.2) * 10.0;
+    vec2 d = p - c;
+    float t = clamp(dot(d, dir), -len, len);
+    // a gentle bend, so fibres aren't ruler-straight
+    vec2 q = d - dir * t - vec2(-dir.y, dir.x) * (t * t / len) * (hash(s + 2.2) - 0.5) * 0.25;
+    float width = 0.8 + hash(s + 1.9) * 0.9;
+    float along = 1.0 - smoothstep(len * 0.6, len, abs(t));
+    f = max(f, (1.0 - smoothstep(0.0, width, length(q))) * along * (0.5 + 0.5 * hash(s + 4.4)));
+  }
+  return base + f * 0.24;
+}
+// Handmade: a coarse, granular tooth...
+float handmade(vec2 p) {
+  return (1.0 - worley(p / 3.2)) * 0.34 + (1.0 - worley(p / 9.0)) * 0.3 + vnoise(p / 1.2) * 0.18 + vnoise(p / 150.0) * 0.15;
+}
+// ...with dark flecks and faint brownish specks pressed into it.
+float flecks(vec2 p) {
+  vec2 cell = floor(p / 12.0);
+  float v = 0.0;
+  for (int y = -1; y <= 1; y++)
+  for (int x = -1; x <= 1; x++) {
+    vec2 g = cell + vec2(x, y);
+    float kind = hash(g * 1.37 + 11.0);
+    if (kind > 0.3) continue;
+    vec2 c = (g + vec2(hash(g + 2.3), hash(g + 6.1))) * 12.0;
+    // a few dark ones, more that are only faint
+    float dark = kind < 0.09 ? 0.6 + 0.35 * hash(g + 4.2) : 0.2 + 0.2 * hash(g + 4.2);
+    float r = kind < 0.09 ? 0.9 + hash(g + 8.8) * 0.9 : 0.8 + hash(g + 8.8) * 1.8;
+    v = max(v, (1.0 - smoothstep(r * 0.3, r, length(p - c))) * dark);
+  }
+  // and soft smudges, hardly there
+  v = max(v, smoothstep(0.62, 0.9, vnoise(p / 7.0)) * 0.1);
+  return v;
+}
+// Laid: fine horizontal ribs, a little wavy, over a soft tooth.
+float laid(vec2 p) {
+  float y = p.y + (vnoise(vec2(p.x / 40.0, p.y / 60.0)) - 0.5) * 3.0;
+  float row = floor(y / 4.5);
+  // each rib wobbles a little on its own, and breaks into short strands
+  float yy = y + (vnoise(vec2(p.x / 25.0, row * 3.7)) - 0.5) * 1.6;
+  float rib = pow(0.5 + 0.5 * sin(yy * 6.2832 / 4.5), 1.6);
+  float strands = smoothstep(0.3, 0.7, vnoise(vec2(p.x / 11.0 + row * 13.1, row * 1.7)));
+  float fibre = vnoise(vec2(p.x / 3.0, p.y / 0.9));
+  return rib * (0.15 + 0.3 * strands) + fibre * 0.14 + vnoise(p / 1.5) * 0.12 + vnoise(p / 160.0) * 0.12 + 0.12;
+}
+vec2 paper(vec2 p) {
+  p /= uGrain;
+  float h = uSurface < 0.5 ? coldPress(p) : uSurface < 1.5 ? felt(p) : uSurface < 2.5 ? rag(p) : uSurface < 3.5 ? handmade(p) : laid(p);
+  float fl = uSurface > 2.5 && uSurface < 3.5 ? flecks(p) : 0.0;
+  return vec2(clamp(h, 0.0, 1.0), fl);
 }
 void main() {
   if (uScale >= 1.0) {
-    o = vec4(height(gl_FragCoord.xy), 0.0, 0.0, 1.0);
+    o = vec4(paper(gl_FragCoord.xy), 0.0, 1.0);
     return;
   }
   // A coarser cell is the average of the sheet pixels it covers.
   vec2 b = floor(gl_FragCoord.xy) * 2.0;
-  float h = height(b + vec2(0.5, 0.5)) + height(b + vec2(1.5, 0.5)) + height(b + vec2(0.5, 1.5)) + height(b + vec2(1.5, 1.5));
-  o = vec4(h * 0.25, 0.0, 0.0, 1.0);
+  vec2 h = paper(b + vec2(0.5, 0.5)) + paper(b + vec2(1.5, 0.5)) + paper(b + vec2(0.5, 1.5)) + paper(b + vec2(1.5, 1.5));
+  o = vec4(h * 0.25, 0.0, 1.0);
 }`;
 
 /**
@@ -368,6 +438,9 @@ void main() {
   vec3 L = normalize(vec3(-0.45, 0.55, 0.7));
   float lit = dot(n, L);
   vec3 Rg = uPaperColor * mix(0.86, 1.05, lit);
+  // Flecks in handmade paper: small, dark, a little brown.
+  float fleck = texelFetch(uPaper, clamp(c, ivec2(0), ivec2(uSize) - 1), 0).g;
+  Rg *= mix(vec3(1.0), vec3(0.42, 0.38, 0.34), fleck);
 
   float w = field(uW, c).r;
   vec4 a = field(uDryA, c) + field(uWetA, c) * 1.1;

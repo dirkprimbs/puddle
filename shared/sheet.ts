@@ -3,8 +3,13 @@
 
 import { seedFromSlug } from "./protocol.ts";
 
+/** The kinds of paper surface the page can make. */
+export const SURFACES = ["cold-press", "felt", "rag", "handmade", "laid"] as const;
+export type Surface = (typeof SURFACES)[number];
+
 export interface Paper {
   name: string;
+  surface: Surface;
   /** relief: grain size and strength */
   grain: number;
   relief: number;
@@ -13,12 +18,16 @@ export interface Paper {
 }
 
 export const PAPERS: Paper[] = [
-  { name: "cold-press", grain: 1, relief: 1, color: [0.92, 0.89, 0.82] },
-  { name: "rough", grain: 1.6, relief: 1.35, color: [0.93, 0.9, 0.84] },
-  { name: "smooth", grain: 0.7, relief: 0.45, color: [0.94, 0.92, 0.87] },
-  { name: "cream", grain: 1, relief: 0.9, color: [0.93, 0.86, 0.72] },
-  { name: "grey", grain: 1.1, relief: 1, color: [0.8, 0.8, 0.79] },
-  { name: "blue-grey", grain: 1, relief: 0.9, color: [0.78, 0.82, 0.86] },
+  { name: "cold-press", surface: "cold-press", grain: 1, relief: 1, color: [0.92, 0.89, 0.82] },
+  { name: "rough", surface: "cold-press", grain: 1.6, relief: 1.35, color: [0.93, 0.9, 0.84] },
+  { name: "smooth", surface: "cold-press", grain: 0.7, relief: 0.45, color: [0.94, 0.92, 0.87] },
+  { name: "felt", surface: "felt", grain: 1, relief: 0.6, color: [0.91, 0.91, 0.89] },
+  { name: "cotton rag", surface: "rag", grain: 1, relief: 1, color: [0.87, 0.85, 0.81] },
+  { name: "handmade", surface: "handmade", grain: 1, relief: 1.1, color: [0.92, 0.91, 0.88] },
+  { name: "laid", surface: "laid", grain: 1, relief: 0.7, color: [0.92, 0.92, 0.91] },
+  { name: "cream", surface: "cold-press", grain: 1, relief: 0.9, color: [0.93, 0.86, 0.72] },
+  { name: "grey", surface: "cold-press", grain: 1.1, relief: 1, color: [0.8, 0.8, 0.79] },
+  { name: "blue-grey", surface: "cold-press", grain: 1, relief: 0.9, color: [0.78, 0.82, 0.86] },
 ];
 
 /** Five pigments that go well together (indices into the eight on the tray). */

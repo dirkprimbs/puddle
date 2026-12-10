@@ -21,7 +21,7 @@ import {
   UNPACK_FS,
 } from "./shaders";
 import type { Dab, PaintEngine, SheetView, Snapshot, Stamp } from "./types";
-import { PAPERS, type Paper } from "../../../shared/sheet.ts";
+import { PAPERS, SURFACES, type Paper } from "../../../shared/sheet.ts";
 
 import { SHEET_H, SHEET_W } from "../../../shared/protocol.ts";
 
@@ -587,7 +587,12 @@ export class Engine implements PaintEngine {
   /** The paper's relief into a texture (w × h cells, `scale` cells per sheet pixel). */
   private drawPaper(tex: WebGLTexture, w: number, h: number, scale: number): void {
     this.targets.bind([tex], w, h);
-    this.progs.paper.use().f("uSeed", (this.seed % 9973) / 9973).f("uScale", scale).f("uGrain", this.paper.grain);
+    this.progs.paper
+      .use()
+      .f("uSeed", (this.seed % 9973) / 9973)
+      .f("uScale", scale)
+      .f("uGrain", this.paper.grain)
+      .f("uSurface", SURFACES.indexOf(this.paper.surface));
     this.drawFull();
   }
 
