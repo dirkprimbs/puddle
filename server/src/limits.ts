@@ -34,6 +34,8 @@ export const LIMITS = {
   hostActionEveryMs: 2500,
   /** a prompt is shown to newcomers for this long after the host gave it */
   promptShownMs: 10 * 60 * 1000,
+  /** paper or colour picks per second by the host */
+  looksPerSecond: 4,
   /** waves per second per painter */
   wavesPerSecond: 2,
   /** least time between two clears */

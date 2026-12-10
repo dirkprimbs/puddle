@@ -6,7 +6,7 @@ A watercolour sheet that everyone with the link paints on together, made for vid
 
 Live at https://apps.primbs.ca/puddle/
 
-A few small things make each sheet its own. The sheet's name picks its paper and the five colours on the tray. Right-click, or tap with two fingers, to wave at the others. Whoever opened the sheet first is its host and gets a small Host menu: give everyone a prompt, dry the sheet with a hair dryer, or clear it. When a sheet dries up, it plays back as a short time-lapse before the painting is saved.
+A few small things make each sheet its own. The sheet's name picks its paper and the five colours on the tray. Right-click, or tap with two fingers, to wave at the others. Whoever opened the sheet first is its host and gets a small Host menu: switch the paper or the colours, give everyone a prompt, dry the sheet with a hair dryer, or clear it. When a sheet dries up, it plays back as a short time-lapse before the painting is saved. The start page lists the sheets you painted on, with a small picture of each, for a quick way back; that list stays in your browser.
 
 ## On purpose, kept small
 

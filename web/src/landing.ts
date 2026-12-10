@@ -1,7 +1,9 @@
-// The start page: a new random sheet, or one with a name of your own.
+// The start page: a new random sheet, one with a name of your own, or back to
+// a sheet this browser painted on.
 
 import { isSlug } from "../../shared/protocol.ts";
 import { randomSlug } from "../../shared/words.ts";
+import { forgetSheet, recentSheets } from "./recent";
 
 export function startLanding(base: string): void {
   document.getElementById("landing")!.hidden = false;
@@ -11,6 +13,7 @@ export function startLanding(base: string): void {
   const go = (slug: string) => location.assign(`${base}b/${slug}`);
 
   document.getElementById("new-sheet")!.addEventListener("click", () => go(randomSlug()));
+  showRecent(base);
 
   const form = document.getElementById("own-name") as HTMLFormElement;
   const input = document.getElementById("own-slug") as HTMLInputElement;
@@ -30,4 +33,54 @@ export function startLanding(base: string): void {
     }
     go(slug);
   });
+}
+
+/** "dries in 1 h 20 min" */
+function driesIn(expiresAt: number): string {
+  if (!expiresAt) return "";
+  const min = Math.max(1, Math.ceil((expiresAt - Date.now()) / 60000));
+  if (min < 60) return `dries in ${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? `dries in ${h} h ${m} min` : `dries in ${h} h`;
+}
+
+/** The sheets this browser painted on, each a small picture that leads back to it. */
+function showRecent(base: string): void {
+  const section = document.getElementById("recent")!;
+  const list = document.getElementById("recent-list")!;
+  const sheets = recentSheets();
+  section.hidden = sheets.length === 0;
+  list.replaceChildren(
+    ...sheets.map((s) => {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = `${base}b/${s.slug}`;
+      const pic = document.createElement("span");
+      pic.className = "recent-pic";
+      if (s.thumb) {
+        const img = document.createElement("img");
+        img.src = s.thumb;
+        img.alt = "";
+        pic.append(img);
+      }
+      const name = document.createElement("span");
+      name.className = "recent-name";
+      name.textContent = s.slug; // plain text, never HTML
+      const when = document.createElement("span");
+      when.className = "recent-when";
+      when.textContent = driesIn(s.expiresAt);
+      a.append(pic, name, when);
+      const forget = document.createElement("button");
+      forget.type = "button";
+      forget.className = "recent-forget";
+      forget.textContent = "×";
+      forget.title = forget.ariaLabel = `Remove ${s.slug} from this list`;
+      forget.addEventListener("click", () => {
+        forgetSheet(s.slug);
+        showRecent(base);
+      });
+      li.append(a, forget);
+      return li;
+    }),
+  );
 }

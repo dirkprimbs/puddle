@@ -13,15 +13,16 @@ import {
   type SnapshotFrame,
   type StampedChunk,
 } from "../../shared/protocol.ts";
-import { paletteFor, paperFor } from "../../shared/sheet.ts";
+import { PALETTES, PAPERS, paletteIndexFor, paperIndexFor } from "../../shared/sheet.ts";
 import { Engine, PARAMS, QUALITIES, SHEET_H, SHEET_W, type Quality } from "./engine/engine";
 import { SimpleEngine } from "./engine/simple";
 import type { PaintEngine } from "./engine/types";
-import { PIGMENTS, swatchCss } from "./engine/pigments";
+import { linearToSrgb, PIGMENTS, swatchCss } from "./engine/pigments";
 import { BoardSocket, serverBase, type Status } from "./net/socket";
 import { OutgoingStroke, RemoteStrokes } from "./net/strokes";
 import { clampSize, singlePigment, SIZE_PRESETS, Stroke, TOOLS, type Size, type Tool } from "./tools/brush";
 import { setupInfo } from "./info";
+import { forgetSheet, rememberSheet } from "./recent";
 import { isFitted, keepOnScreen, pinch, toScreen as viewToScreen, toSheet as viewToSheet, type Pt, type View } from "./view";
 
 const ICONS: Record<Tool, { label: string; svg: string }> = {
@@ -67,6 +68,11 @@ const PROMPT_SHOW_MS = 45_000;
 const TIMELAPSE_MS = 12_000;
 /** The time-lapse keeps at most this many stroke points (older ones are dropped with their base picture). */
 const TIMELAPSE_MAX_POINTS = 300_000;
+/** The start page's preview of this sheet: refreshed once the painting has rested this long... */
+const THUMB_QUIET_MS = 2000;
+/** ...but not more often than this. */
+const THUMB_EVERY_MS = 15_000;
+const THUMB_W = 240;
 
 export function startBoard(slug: string): void {
   document.getElementById("board")!.hidden = false;
@@ -79,12 +85,15 @@ export function startBoard(slug: string): void {
   const paintersEl = document.getElementById("painters") as HTMLUListElement;
   const tray = document.getElementById("tray") as HTMLElement;
 
-  // A sheet's name picks its paper and the five colours on its tray, the same for everyone.
-  const paper = paperFor(slug);
-  const palette = paletteFor(slug);
+  // A sheet's name picks its paper and the five colours on its tray, the same
+  // for everyone; the host may pick others.
+  let paperIdx = paperIndexFor(slug);
+  let paletteIdx = paletteIndexFor(slug);
+  /** the colour the brush starts with: ultramarine if the palette has it */
+  const startPigment = (pigments: number[]) => (pigments.includes(6) ? 6 : pigments[0]);
   const state = {
     tool: "wash" as Tool,
-    pigment: palette.pigments.includes(6) ? 6 : palette.pigments[0],
+    pigment: startPigment(PALETTES[paletteIdx].pigments),
     /** each tool keeps its own size */
     sizes: { wash: 1, water: 1, pencil: 1 } as Record<Tool, Size>,
   };
@@ -102,7 +111,7 @@ export function startBoard(slug: string): void {
     if (params.has("simple") || sessionStorage.getItem("puddle-simple") === "1") throw new Error("simple mode requested");
     const asked = params.get("quality") ?? localStorage.getItem(QUALITY_KEY);
     const quality = asked !== null && QUALITIES[Number(asked)] ? (Number(asked) as Quality) : undefined;
-    gl = new Engine(canvas, seed, { quality, half: params.get("gl") === "half", paper });
+    gl = new Engine(canvas, seed, { quality, half: params.get("gl") === "half", paper: PAPERS[paperIdx] });
     engine = gl;
     if (quality === undefined) {
       // First visit on this device: measure, and start at a quality it can carry.
@@ -119,7 +128,7 @@ export function startBoard(slug: string): void {
     canvas = fresh;
     gl = null;
     try {
-      engine = new SimpleEngine(canvas, seed, paper);
+      engine = new SimpleEngine(canvas, seed, PAPERS[paperIdx]);
     } catch (e2) {
       document.getElementById("board")!.hidden = true;
       document.getElementById("error-why")!.textContent = `${simpleBecause} ${(e2 as Error).message}`;
@@ -142,7 +151,10 @@ export function startBoard(slug: string): void {
   // ---- layout: the sheet fits the window above the tray; two fingers zoom and turn it ----
 
   setupInfo(`${location.origin}${location.pathname}`);
-  document.getElementById("info-sheet")!.textContent = `This sheet: ${paper.name} paper, ${palette.name} colours.`;
+  function showLook(): void {
+    document.getElementById("info-sheet")!.textContent = `This sheet: ${PAPERS[paperIdx].name} paper, ${PALETTES[paletteIdx].name} colours.`;
+  }
+  showLook();
 
   const fitBtn = document.getElementById("fit") as HTMLButtonElement;
   let dpr = 1;
@@ -210,14 +222,20 @@ export function startBoard(slug: string): void {
   });
 
   const swatchesEl = document.getElementById("swatches")!;
-  palette.pigments.forEach((i) => {
-    const b = radioButton(swatchesEl, "swatch", PIGMENTS[i].name, i === state.pigment, () => {
-      state.pigment = i;
-      // The water brush carries no colour: picking one means "paint with it".
-      if (state.tool === "water") toolButtons.wash.click();
-    });
-    b.style.background = swatchCss(i);
-  });
+  function showSwatches(): void {
+    const pigments = PALETTES[paletteIdx].pigments;
+    if (!pigments.includes(state.pigment)) state.pigment = startPigment(pigments);
+    swatchesEl.replaceChildren();
+    for (const i of pigments) {
+      const b = radioButton(swatchesEl, "swatch", PIGMENTS[i].name, i === state.pigment, () => {
+        state.pigment = i;
+        // The water brush carries no colour: picking one means "paint with it".
+        if (state.tool === "water") toolButtons.wash.click();
+      });
+      b.style.background = swatchCss(i);
+    }
+  }
+  showSwatches();
 
   const sizesEl = document.getElementById("sizes")!;
   const sizeButtons = SIZE_PRESETS.map((preset, i) => {
@@ -442,6 +460,56 @@ export function startBoard(slug: string): void {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !hostMenu.hidden) toggleHostMenu(false);
   });
+  // The host's pickers for paper and colours; the server tells everyone (the host too).
+  const paperPick = document.getElementById("paper-pick")!;
+  const palettePick = document.getElementById("palette-pick")!;
+  PAPERS.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "paper-chip";
+    b.setAttribute("role", "radio");
+    b.textContent = p.name[0].toUpperCase() + p.name.slice(1);
+    b.style.background = `rgb(${p.color.map((v) => Math.round(linearToSrgb(v) * 255)).join(", ")})`;
+    b.addEventListener("click", () => socket.sendControl({ type: "look", paper: i }));
+    paperPick.append(b);
+  });
+  PALETTES.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "palette-chip";
+    b.setAttribute("role", "radio");
+    b.title = p.name[0].toUpperCase() + p.name.slice(1);
+    b.setAttribute("aria-label", b.title);
+    for (const k of p.pigments) {
+      const dot = document.createElement("i");
+      dot.style.background = swatchCss(k);
+      b.append(dot);
+    }
+    b.addEventListener("click", () => socket.sendControl({ type: "look", palette: i }));
+    palettePick.append(b);
+  });
+  function showPickers(): void {
+    paperPick.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", String(i === paperIdx)));
+    palettePick.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", String(i === paletteIdx)));
+  }
+  showPickers();
+
+  /** The sheet's paper and colours, from the server. */
+  function applyLook(paper: number, palette: number): void {
+    if (!PAPERS[paper] || !PALETTES[palette]) return;
+    if (paper !== paperIdx) {
+      paperIdx = paper;
+      engine.setPaper(PAPERS[paper]);
+      shownOnce = false; // show the new paper even while catching up
+    }
+    if (palette !== paletteIdx) {
+      paletteIdx = palette;
+      showSwatches();
+    }
+    showLook();
+    showPickers();
+  }
+
   for (const [id, type] of [
     ["prompt-btn", "prompt"],
     ["dry-btn", "dry"],
@@ -497,6 +565,70 @@ export function startBoard(slug: string): void {
     setTimeout(() => el.remove(), 2200);
   }
 
+  // ---- this sheet on the start page: remembered in this browser only, with a small picture ----
+
+  let thumbStale = false;
+  let thumbBusy: Promise<void> | null = null;
+  let lastThumbAt = -Infinity;
+  let lastChangeAt = 0;
+  function saveThumb(): Promise<void> {
+    if (dried || catchingUp()) return Promise.resolve();
+    thumbBusy ??= (async () => {
+      // The first picture (just joined) doesn't hold back the first real one.
+      lastThumbAt = thumbStale ? performance.now() : -Infinity;
+      thumbStale = false;
+      try {
+        const bmp = await createImageBitmap(await engine.toPng());
+        const c = document.createElement("canvas");
+        c.width = THUMB_W;
+        c.height = Math.round((THUMB_W * SHEET_H) / SHEET_W);
+        const ctx = c.getContext("2d")!;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(bmp, 0, 0, c.width, c.height);
+        bmp.close();
+        if (!dried) rememberSheet(slug, { thumb: c.toDataURL("image/jpeg", 0.78) });
+      } catch (e) {
+        console.warn("Puddle: no preview for the start page", e);
+      }
+    })().finally(() => (thumbBusy = null));
+    return thumbBusy;
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && thumbStale) saveThumb();
+  });
+
+  // The logo goes back to the start page, after asking once.
+  const logoBtn = document.getElementById("logo-btn") as HTMLButtonElement;
+  const leaveEl = document.getElementById("leave")!;
+  const askLeave = (open: boolean) => {
+    leaveEl.hidden = !open;
+    logoBtn.setAttribute("aria-expanded", String(open));
+    if (open) (document.getElementById("leave-yes") as HTMLButtonElement).focus();
+  };
+  logoBtn.addEventListener("click", () => askLeave(Boolean(leaveEl.hidden)));
+  document.getElementById("leave-no")!.addEventListener("click", () => askLeave(false));
+  document.getElementById("leave-yes")!.addEventListener("click", async () => {
+    // Take the latest picture along, but don't keep anyone waiting for it.
+    await Promise.race([saveThumb(), new Promise((r) => setTimeout(r, 1500))]);
+    location.assign(import.meta.env.BASE_URL);
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !leaveEl.hidden) askLeave(false);
+  });
+  // A tap outside the question closes it, and doesn't paint.
+  window.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (leaveEl.hidden) return;
+      const t = e.target as Node;
+      if (leaveEl.contains(t) || logoBtn.contains(t)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      askLeave(false);
+    },
+    { capture: true },
+  );
+
   // ---- when the sheet dries up: a time-lapse of how the painting came together ----
 
   /** What the time-lapse replays: the picture it starts from, then every stroke since. */
@@ -540,6 +672,7 @@ export function startBoard(slug: string): void {
   async function onDried(): Promise<void> {
     if (dried) return;
     dried = true;
+    forgetSheet(slug); // nothing to go back to
     tray.style.visibility = "hidden"; // nothing left to paint with
     for (const id of [...strokes.keys()]) endStroke(id);
     promptEl.hidden = true;
@@ -666,7 +799,9 @@ export function startBoard(slug: string): void {
           boardTimeAtWelcome = msg.boardTime;
           welcomedAt = performance.now();
           if (msg.prompt && msg.prompt !== promptShown) showPrompt(msg.prompt);
+          applyLook(msg.paper, msg.palette);
           expiresAt = msg.expiresAt;
+          rememberSheet(slug, { expiresAt });
           break;
         case "join":
           addPeer(msg.peer);
@@ -687,6 +822,7 @@ export function startBoard(slug: string): void {
           break;
         case "expires":
           expiresAt = msg.expiresAt;
+          rememberSheet(slug, { expiresAt });
           break;
         case "keeper":
           isKeeper = msg.on;
@@ -712,6 +848,12 @@ export function startBoard(slug: string): void {
         case "prompt":
           showPrompt(msg.text);
           break;
+        case "look": {
+          const news = msg.paper !== paperIdx ? `${PAPERS[msg.paper]?.name} paper` : msg.palette !== paletteIdx ? `the ${PALETTES[msg.palette]?.name} colours` : "";
+          applyLook(msg.paper, msg.palette);
+          if (news && !isHost) toast(`The host picked ${news}.`);
+          break;
+        }
         case "dry":
           dryerUntil = performance.now() + DRYER_MS;
           recording.events.push({ time: boardNow(), type: "dry" });
@@ -725,6 +867,8 @@ export function startBoard(slug: string): void {
     },
     stroke(c) {
       sheetChanged = true;
+      thumbStale = true;
+      lastChangeAt = performance.now();
       record(c);
       if (c.seq <= historyUntil) history.push(c);
       else remote.receive(c, performance.now());
@@ -783,6 +927,7 @@ export function startBoard(slug: string): void {
     replayOpen = false;
     live = true;
     showStatus();
+    saveThumb(); // the start page shows this sheet as it is now
   }
 
   /** The keeper's job: a fresh picture of the sheet for late joiners, when nothing is half-painted. */
@@ -1036,7 +1181,10 @@ export function startBoard(slug: string): void {
     // Send what our strokes have gathered.
     for (let i = outgoing.length - 1; i >= 0; i--) {
       const msgs = outgoing[i].flush(now);
-      if (msgs.length) sheetChanged = true;
+      if (msgs.length) {
+        sheetChanged = thumbStale = true;
+        lastChangeAt = now;
+      }
       for (const msg of msgs) recordOwn(msg);
       for (const msg of msgs) socket.send(msg);
       if (outgoing[i].done) outgoing.splice(i, 1);
@@ -1069,6 +1217,7 @@ export function startBoard(slug: string): void {
     }
     watchSpeed(now, n > 0 && !catchingUp());
     maybeSendSnapshot(now);
+    if (thumbStale && now - lastChangeAt > THUMB_QUIET_MS && now - lastThumbAt > THUMB_EVERY_MS && !strokes.size && !catchingUp()) saveThumb();
     if (pendingTouch && now - pendingTouch.at > TOUCH_HOLD_MS) commitPending();
     // While catching up, keep showing the sheet as it was (the empty paper for a
     // newcomer) instead of the painting going on stroke by stroke.

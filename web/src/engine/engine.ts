@@ -192,9 +192,7 @@ export class Engine implements PaintEngine {
 
     this.displayPaper = makeTexture(gl, SHEET_W, SHEET_H, "rgba16f");
     this.composite = makeTexture(gl, SHEET_W, SHEET_H, "rgba8", true);
-    this.targets.bind([this.displayPaper], SHEET_W, SHEET_H);
-    this.progs.paper.use().f("uSeed", (seed % 9973) / 9973).f("uScale", 1).f("uGrain", this.paper.grain);
-    this.drawFull();
+    this.drawPaper(this.displayPaper, SHEET_W, SHEET_H, 1);
 
     if (this.precision === "16f") this.ditherBias = this.truncates() ? 0 : -0.5;
     this.quality = opts.quality ?? 0;
@@ -297,9 +295,7 @@ export class Engine implements PaintEngine {
     this.SH = SH;
     this.simPaper = makeTexture(gl, SW, SH, "rgba16f");
     this.edge = makeTexture(gl, SW, SH, "r16f");
-    this.targets.bind([this.simPaper], SW, SH);
-    this.progs.paper.use().f("uSeed", (this.seed % 9973) / 9973).f("uScale", scale).f("uGrain", this.paper.grain);
-    this.drawFull();
+    this.drawPaper(this.simPaper, SW, SH, scale);
     this.tilesX = Math.ceil(SW / TILE);
     this.tilesY = Math.ceil(SH / TILE);
     this.mask1 = makeTexture(gl, Math.ceil(SW / 8), Math.ceil(SH / 8), "rgba8");
@@ -586,6 +582,22 @@ export class Engine implements PaintEngine {
       this.gl.drawArrays(this.gl.TRIANGLES, 0, verts);
       for (const f of fields) for (let i = 0; i < todo.length; i++) if (todo[i]) f.diverged[i] = 0;
     }
+  }
+
+  /** The paper's relief into a texture (w × h cells, `scale` cells per sheet pixel). */
+  private drawPaper(tex: WebGLTexture, w: number, h: number, scale: number): void {
+    this.targets.bind([tex], w, h);
+    this.progs.paper.use().f("uSeed", (this.seed % 9973) / 9973).f("uScale", scale).f("uGrain", this.paper.grain);
+    this.drawFull();
+  }
+
+  /** Another paper under the same painting (the host picked one). */
+  setPaper(paper: Paper): void {
+    if (paper === this.paper) return;
+    this.paper = paper;
+    this.drawPaper(this.displayPaper, SHEET_W, SHEET_H, 1);
+    this.drawPaper(this.simPaper, this.SW, this.SH, this.scale);
+    this.dirty.fill(1);
   }
 
   /** Catching up on history: let what's wet dry quickly, then settle everything that's left. */

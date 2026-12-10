@@ -280,6 +280,9 @@ export type ServerControl =
       snapshot?: number;
       /** the host's current prompt, if one was given recently */
       prompt?: string;
+      /** the sheet's paper and colours (indices into PAPERS and PALETTES) */
+      paper: number;
+      palette: number;
     }
   | { type: "join"; peer: Peer }
   | { type: "leave"; id: number }
@@ -291,6 +294,8 @@ export type ServerControl =
   | { type: "clear"; clearSeq: number }
   /** you (don't) keep the sheet's snapshot up to date for late joiners */
   | { type: "keeper"; on: boolean }
+  /** the host picked another paper or other colours */
+  | { type: "look"; paper: number; palette: number }
   /** the host's hair dryer: wet paint dries now */
   | { type: "dry" }
   /** something to paint, from the host */
@@ -307,6 +312,8 @@ export type ClientControl =
   | { type: "host"; secret: string }
   /** host only: wipe the sheet for everyone */
   | { type: "clear" }
+  /** host only: pick the sheet's paper and/or colours (indices into PAPERS and PALETTES) */
+  | { type: "look"; paper?: number; palette?: number }
   /** host only: dry the sheet, hand out a prompt */
   | { type: "dry" }
   | { type: "prompt" }

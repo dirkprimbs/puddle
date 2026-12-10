@@ -2,6 +2,8 @@
 // watercolor simulation on the graphics card (engine.ts) and a plain canvas
 // fallback for browsers without WebGL2 (simple.ts).
 
+import type { Paper } from "../../../shared/sheet.ts";
+
 /** One brush stamp in sheet coordinates (y down from the top). */
 export interface Dab {
   x: number;
@@ -55,6 +57,8 @@ export interface PaintEngine {
   stamp(st: Stamp): void;
   /** One step; boost > 1 dries faster (the host's hair dryer). */
   step(boost?: number): void;
+  /** Another paper under the same painting. */
+  setPaper(paper: Paper): void;
   /** Let wet paint dry quickly (catching up on history), then settle everything. */
   fastDry(): void;
   render(view: SheetView, dpr: number): void;

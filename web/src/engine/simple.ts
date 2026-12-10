@@ -50,17 +50,26 @@ export class SimpleEngine implements PaintEngine {
   private layers = new Map<object, Layer>();
   private dirty = true;
   private loose = {};
+  private seed: number;
 
   constructor(
     readonly canvas: HTMLCanvasElement,
     seed: number,
-    private readonly sheetPaper: Paper = PAPERS[0],
+    private sheetPaper: Paper = PAPERS[0],
   ) {
+    this.seed = seed;
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("This browser can't draw on a canvas.");
     this.screen = ctx;
     this.makePaper(seed);
     this.clear();
+  }
+
+  setPaper(paper: Paper): void {
+    if (paper === this.sheetPaper) return;
+    this.sheetPaper = paper;
+    this.makePaper(this.seed);
+    this.dirty = true;
   }
 
   get busy(): boolean {

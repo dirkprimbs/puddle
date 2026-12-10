@@ -38,5 +38,8 @@ function pick(slug: string, salt: number, n: number): number {
   return ((h ^ (h >>> 16)) >>> 0) % n;
 }
 
-export const paperFor = (slug: string): Paper => PAPERS[pick(slug, 1, PAPERS.length)];
-export const paletteFor = (slug: string) => PALETTES[pick(slug, 2, PALETTES.length)];
+/** The paper and colours a sheet starts with, from its name (the host may pick others). */
+export const paperIndexFor = (slug: string): number => pick(slug, 1, PAPERS.length);
+export const paletteIndexFor = (slug: string): number => pick(slug, 2, PALETTES.length);
+export const paperFor = (slug: string): Paper => PAPERS[paperIndexFor(slug)];
+export const paletteFor = (slug: string) => PALETTES[paletteIndexFor(slug)];

@@ -21,6 +21,11 @@
         </span>
         <span id="own-error" class="hint" hidden>Lower-case letters, digits and hyphens, at least 3 characters.</span>
       </form>
+      <section id="recent" aria-labelledby="recent-title" hidden>
+        <h2 id="recent-title">Back to a sheet</h2>
+        <ul id="recent-list"></ul>
+        <p class="recent-note">Only the sheets you painted on, kept in this browser.</p>
+      </section>
       <p class="by">Made by <a href="https://primbs.ca/">Dirk Primbs</a> · <a href="https://apps.primbs.ca/">More apps</a></p>
     </main>
 
@@ -29,9 +34,17 @@
       <div id="cursors" aria-hidden="true"></div>
       <div id="cursor" aria-hidden="true"></div>
       <button id="info-btn" type="button" aria-label="About this sheet: link, QR code" aria-expanded="false" aria-controls="info">i</button>
+      <button id="logo-btn" type="button" aria-label="Back to the start page" title="Back to the start page" aria-expanded="false" aria-controls="leave"><img src="/logo-mark.webp" width="192" height="104" alt="" /></button>
+      <div id="leave" role="dialog" aria-labelledby="leave-text" hidden>
+        <p id="leave-text">Back to the start page? The sheet stays open for the others, and you'll find it there.</p>
+        <p class="actions">
+          <button id="leave-no" type="button">Stay</button>
+          <button id="leave-yes" type="button">Leave</button>
+        </p>
+      </div>
       <div id="info" role="dialog" aria-labelledby="info-title" hidden>
         <button id="info-close" type="button" aria-label="Close">×</button>
-        <h2 id="info-title">Puddle</h2>
+        <h2 id="info-title"><img src="/logo.webp" width="640" height="542" alt="Puddle" /></h2>
         <p class="info-lede">Scan or share this link to paint on this sheet together.</p>
         <div id="info-qr"></div>
         <p class="info-link-row">
@@ -67,6 +80,15 @@
         </div>
       </nav>
       <div id="host-menu" role="menu" aria-label="Host tools" hidden>
+        <div class="host-pick">
+          <span>Paper</span>
+          <div id="paper-pick" role="radiogroup" aria-label="Paper"></div>
+        </div>
+        <div class="host-pick">
+          <span>Colours</span>
+          <div id="palette-pick" role="radiogroup" aria-label="Colours"></div>
+        </div>
+        <div class="host-sep" role="separator"></div>
         <button id="prompt-btn" type="button" role="menuitem">Give everyone a prompt</button>
         <button id="dry-btn" type="button" role="menuitem">Hair dryer: dry it all now</button>
         <button id="clear" type="button" role="menuitem">Clear the sheet</button>

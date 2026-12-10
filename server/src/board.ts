@@ -25,6 +25,7 @@ import {
 } from "../../shared/protocol.ts";
 import { randomName } from "../../shared/words.ts";
 import { randomPrompt } from "../../shared/prompts.ts";
+import { PALETTES, PAPERS, paletteIndexFor, paperIndexFor } from "../../shared/sheet.ts";
 import { LIMITS, TokenBucket } from "./limits.ts";
 
 export interface Conn {
@@ -41,6 +42,7 @@ interface Client {
   hostTries: TokenBucket;
   snapshots: TokenBucket;
   waves: TokenBucket;
+  looks: TokenBucket;
   isHost: boolean;
   /** this browser can take snapshots of the sheet */
   canKeep: boolean;
@@ -101,6 +103,9 @@ export class Board {
   /** last time of each host action (dry, prompt) */
   private lastHostAction = new Map<string, number>();
   private prompt: { text: string; at: number } | null = null;
+  /** the sheet's paper and colours: from its name, until the host picks others */
+  private paper: number;
+  private palette: number;
 
   readonly slug: string;
   private now: () => number;
@@ -108,6 +113,8 @@ export class Board {
   constructor(slug: string, now: () => number = Date.now) {
     this.slug = slug;
     this.now = now;
+    this.paper = paperIndexFor(slug);
+    this.palette = paletteIndexFor(slug);
     this.created = now();
     this.lastPresence = this.created;
   }
@@ -166,6 +173,7 @@ export class Board {
       hostTries: new TokenBucket(LIMITS.hostTriesPerMinute / 60, LIMITS.hostTriesPerMinute, this.now),
       snapshots: new TokenBucket(1 / LIMITS.snapshotEverySeconds, 2, this.now),
       waves: new TokenBucket(LIMITS.wavesPerSecond, LIMITS.wavesPerSecond * 2, this.now),
+      looks: new TokenBucket(LIMITS.looksPerSecond, LIMITS.looksPerSecond * 2, this.now),
       isHost: false,
       canKeep,
       order: this.joinOrder++,
@@ -188,6 +196,8 @@ export class Board {
       clearSeq: this.clearSeq,
       ...(snap ? { snapshot: snap.seq } : {}),
       ...(this.prompt && this.now() - this.prompt.at < LIMITS.promptShownMs ? { prompt: this.prompt.text } : {}),
+      paper: this.paper,
+      palette: this.palette,
     };
     conn.send(JSON.stringify(welcome));
     if (snap) {
@@ -239,7 +249,7 @@ export class Board {
   receiveText(id: number, text: string): boolean {
     const client = this.clients.get(id);
     if (!client) return false;
-    let msg: { type?: unknown; name?: unknown; secret?: unknown; seq?: unknown; x?: unknown; y?: unknown };
+    let msg: { type?: unknown; name?: unknown; secret?: unknown; seq?: unknown; x?: unknown; y?: unknown; paper?: unknown; palette?: unknown };
     try {
       msg = JSON.parse(text);
     } catch {
@@ -258,6 +268,15 @@ export class Board {
       case "prompt":
         if (client.isHost) this.hostAction(msg.type);
         return true;
+      case "look": {
+        const ok = (v: unknown, n: number) => v === undefined || (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < n);
+        if (!ok(msg.paper, PAPERS.length) || !ok(msg.palette, PALETTES.length)) return false;
+        if (!client.isHost || !client.looks.take(1)) return true;
+        this.paper = (msg.paper as number | undefined) ?? this.paper;
+        this.palette = (msg.palette as number | undefined) ?? this.palette;
+        this.broadcast(JSON.stringify({ type: "look", paper: this.paper, palette: this.palette } satisfies ServerControl));
+        return true;
+      }
       case "wave": {
         const { x, y } = msg;
         if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return false;
