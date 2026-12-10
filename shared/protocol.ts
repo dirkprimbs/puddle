@@ -22,6 +22,11 @@ export const MSG_STROKE = 1; // browser -> server
 export const MSG_CURSOR = 2; // browser -> server
 export const MSG_STROKE_STAMPED = 3; // server -> browsers
 export const MSG_CURSOR_STAMPED = 4; // server -> browsers
+export const MSG_SNAPSHOT = 5; // keeper browser -> server
+export const MSG_SNAPSHOT_STAMPED = 6; // server -> a joining browser
+
+/** Biggest snapshot picture the server takes. */
+export const SNAPSHOT_MAX_BYTES = 6 * 1024 * 1024;
 
 export interface StrokePoint {
   /** sheet pixels, y down from the top */
@@ -213,6 +218,41 @@ export function decodeCursorStamped(buf: ArrayBuffer | Uint8Array): Cursor | nul
   return { clientId: v.getUint16(1, true), x: decX(v.getUint16(3, true)), y: decX(v.getUint16(5, true)) };
 }
 
+// ---- snapshots: the sheet as a picture for painters who join late ----
+// [type u8][seq u32][w u16][h u16][PNG bytes]; seq is the last stroke chunk
+// the picture includes. The PNG holds the pigment, see engine/shaders.ts.
+
+const SNAP_HEAD = 1 + 4 + 2 + 2;
+
+export interface SnapshotFrame {
+  seq: number;
+  w: number;
+  h: number;
+  png: Uint8Array<ArrayBuffer>;
+}
+
+export function encodeSnapshot(type: typeof MSG_SNAPSHOT | typeof MSG_SNAPSHOT_STAMPED, s: SnapshotFrame): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(SNAP_HEAD + s.png.byteLength);
+  const v = view(out);
+  v.setUint8(0, type);
+  v.setUint32(1, s.seq >>> 0, true);
+  v.setUint16(5, s.w, true);
+  v.setUint16(7, s.h, true);
+  out.set(s.png, SNAP_HEAD);
+  return out;
+}
+
+export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): SnapshotFrame | null {
+  const v = view(buf);
+  if (v.byteLength <= SNAP_HEAD) return null;
+  const t = v.getUint8(0);
+  if (t !== MSG_SNAPSHOT && t !== MSG_SNAPSHOT_STAMPED) return null;
+  const w = v.getUint16(5, true), h = v.getUint16(7, true);
+  if (w < 1 || h < 1 || w > SHEET_W || h > SHEET_H) return null;
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  return { seq: v.getUint32(1, true), w, h, png: bytes.slice(SNAP_HEAD) };
+}
+
 // ---- JSON control messages ----
 
 export interface Peer {
@@ -233,6 +273,11 @@ export type ServerControl =
       expiresAt: number;
       /** seq at the host's last "clear"; a browser that saw less must clear its sheet */
       clearSeq: number;
+      /**
+       * A snapshot frame up to this seq follows: the browser replaces its sheet
+       * with it, then gets only the strokes after it.
+       */
+      snapshot?: number;
     }
   | { type: "join"; peer: Peer }
   | { type: "leave"; id: number }
@@ -242,6 +287,8 @@ export type ServerControl =
   | { type: "host" }
   /** the host cleared the sheet */
   | { type: "clear"; clearSeq: number }
+  /** you (don't) keep the sheet's snapshot up to date for late joiners */
+  | { type: "keeper"; on: boolean }
   | { type: "full" }
   | { type: "dried" };
 
@@ -251,7 +298,12 @@ export type ClientControl =
   /** claim the host role with this sheet's secret (the first painter sets it) */
   | { type: "host"; secret: string }
   /** host only: wipe the sheet for everyone */
-  | { type: "clear" };
+  | { type: "clear" }
+  /**
+   * Keeper only: "my picture of the sheet, taken now, has every stroke up to
+   * seq, and all of mine sent so far". The snapshot frame follows.
+   */
+  | { type: "snapshot"; seq: number };
 
 /** Host secrets: 22–128 URL-safe characters, made by the host's browser. */
 export const HOST_SECRET_RE = /^[A-Za-z0-9_-]{22,128}$/;

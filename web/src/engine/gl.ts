@@ -1,4 +1,4 @@
-// Small WebGL2 helpers: programs, float textures, ping-pong pairs and MRT framebuffers.
+// Small WebGL2 helpers: programs, float textures and MRT framebuffers.
 
 export const FULLSCREEN_VS = `#version 300 es
 out vec2 vUv;
@@ -100,19 +100,6 @@ export function makeTexture(gl: WebGL2RenderingContext, w: number, h: number, fo
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   return t;
-}
-
-/** Two textures of one simulation field: read from `cur`, write into `next`, then swap. */
-export class PingPong {
-  cur: WebGLTexture;
-  next: WebGLTexture;
-  constructor(gl: WebGL2RenderingContext, w: number, h: number, format: TexFormat) {
-    this.cur = makeTexture(gl, w, h, format);
-    this.next = makeTexture(gl, w, h, format);
-  }
-  swap(): void {
-    [this.cur, this.next] = [this.next, this.cur];
-  }
 }
 
 /** Framebuffers for sets of output textures, created on first use and cached. */

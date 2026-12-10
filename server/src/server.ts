@@ -7,7 +7,7 @@
 
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
-import { isSlug } from "../../shared/protocol.ts";
+import { isSlug, messageType, MSG_SNAPSHOT, SNAPSHOT_MAX_BYTES } from "../../shared/protocol.ts";
 import { Board, CLOSE } from "./board.ts";
 import { HourlyCounter, LIMITS } from "./limits.ts";
 
@@ -40,7 +40,8 @@ const http = createServer((req, res) => {
   res.end("Puddle board server. Boards are at wss://…/b/<name>.");
 });
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxFrameBytes });
+// Frames are small, except the keeper's snapshot picture (checked per message below).
+const wss = new WebSocketServer({ noServer: true, maxPayload: SNAPSHOT_MAX_BYTES + 16 });
 
 http.on("upgrade", (req, socket, head) => {
   const reject = (status: number, text: string) => {
@@ -62,10 +63,11 @@ http.on("upgrade", (req, socket, head) => {
   }
   const since = Math.max(0, Math.trunc(Number(url.searchParams.get("since")) || 0));
   const name = url.searchParams.get("name") ?? undefined;
-  wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, slug, ip, since, name));
+  const canKeep = url.searchParams.get("keep") === "1";
+  wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, slug, ip, since, name, canKeep));
 });
 
-function onConnection(ws: WebSocket, slug: string, ip: string, since: number, name?: string): void {
+function onConnection(ws: WebSocket, slug: string, ip: string, since: number, name: string | undefined, canKeep: boolean): void {
   let board = boards.get(slug);
   if (!board) {
     board = new Board(slug);
@@ -80,11 +82,15 @@ function onConnection(ws: WebSocket, slug: string, ip: string, since: number, na
     },
     close: (code: number, reason: string) => ws.close(code, reason),
   };
-  const peer = board.join(conn, since, name);
+  const peer = board.join(conn, since, name, canKeep);
 
   ws.on("message", (data, isBinary) => {
     if (!peer) return;
     const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
+    if (buf.byteLength > LIMITS.maxFrameBytes && (!isBinary || messageType(buf) !== MSG_SNAPSHOT)) {
+      ws.close(CLOSE.badMessage, "too big");
+      return;
+    }
     if (!isBinary) {
       if (!board.receiveText(peer.id, buf.toString("utf8"))) ws.close(CLOSE.badMessage, "bad message");
       return;

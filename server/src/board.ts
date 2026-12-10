@@ -7,12 +7,17 @@ import {
   cleanName,
   HOST_SECRET_RE,
   decodeCursor,
+  decodeSnapshot,
   decodeStroke,
   encodeCursorStamped,
+  encodeSnapshot,
   encodeStamped,
   messageType,
   MSG_CURSOR,
+  MSG_SNAPSHOT,
+  MSG_SNAPSHOT_STAMPED,
   MSG_STROKE,
+  SNAPSHOT_MAX_BYTES,
   type Peer,
   type ServerControl,
 } from "../../shared/protocol.ts";
@@ -31,8 +36,30 @@ interface Client {
   cursors: TokenBucket;
   renames: TokenBucket;
   hostTries: TokenBucket;
+  snapshots: TokenBucket;
   isHost: boolean;
+  /** this browser can take snapshots of the sheet */
+  canKeep: boolean;
+  /** join order, for picking the longest-connected painter */
+  order: number;
+  /** what the keeper's announced snapshot covers, until its picture arrives */
+  mark: { seq: number; upTo: number } | null;
 }
+
+/**
+ * The sheet as a picture, taken by one painter's browser (the keeper). It holds
+ * every stroke chunk up to `seq`, and the keeper's own chunks up to `upTo`.
+ */
+interface StoredSnapshot {
+  seq: number;
+  keeperId: number;
+  upTo: number;
+  /** ready to send: a MSG_SNAPSHOT_STAMPED frame */
+  frame: Uint8Array;
+}
+
+/** Snapshot memory across all boards, so many busy boards can't exhaust the server. */
+let snapshotBytesTotal = 0;
 
 const hashSecret = (secret: string) => createHash("sha256").update(secret).digest();
 
@@ -54,7 +81,11 @@ export class Board {
   private nextClientId = 1;
   private seq = 0;
   /** stamped stroke chunks, in order */
-  private log: { seq: number; data: Uint8Array }[] = [];
+  private log: { seq: number; data: Uint8Array; clientId: number }[] = [];
+  private snapshot: StoredSnapshot | null = null;
+  /** the painter whose browser keeps the snapshot up to date */
+  private keeperId: number | null = null;
+  private joinOrder = 0;
   private logBytes = 0;
   /** the first painter ever to join may set the host secret */
   private firstClientId: number | null = null;
@@ -82,6 +113,15 @@ export class Board {
     return this.logBytes;
   }
 
+  /** seq of the stored snapshot, if any (for tests and logs) */
+  get snapshotSeq(): number | null {
+    return this.snapshot?.seq ?? null;
+  }
+
+  get keeper(): number | null {
+    return this.keeperId;
+  }
+
   expiresAt(): number {
     const byAge = this.created + LIMITS.maxAgeMs;
     if (this.lastStroke === null) return Math.min(byAge, this.lastPresence + LIMITS.untouchedMs + LIMITS.idleMs);
@@ -101,7 +141,7 @@ export class Board {
    * Add a painter. `since` is the last seq a reconnecting browser already has;
    * `wantedName` is the name the painter chose earlier, if any.
    */
-  join(conn: Conn, since = 0, wantedName?: string): Peer | null {
+  join(conn: Conn, since = 0, wantedName?: string, canKeep = false): Peer | null {
     if (this.clients.size >= LIMITS.clientsPerBoard) {
       conn.send(JSON.stringify({ type: "full" } satisfies ServerControl));
       conn.close(CLOSE.full, "board full");
@@ -117,9 +157,19 @@ export class Board {
       cursors: new TokenBucket(LIMITS.cursorsPerSecond, LIMITS.cursorsPerSecond, this.now),
       renames: new TokenBucket(LIMITS.renamesPerMinute / 60, LIMITS.renamesPerMinute, this.now),
       hostTries: new TokenBucket(LIMITS.hostTriesPerMinute / 60, LIMITS.hostTriesPerMinute, this.now),
+      snapshots: new TokenBucket(1 / LIMITS.snapshotEverySeconds, 2, this.now),
       isHost: false,
+      canKeep,
+      order: this.joinOrder++,
+      mark: null,
     };
     this.firstClientId ??= peer.id;
+    // If `since` is ahead of us (the server restarted), the browser needs everything.
+    const from = since > this.seq ? 0 : since;
+    // A newcomer (or a browser that missed more than we still keep) gets the
+    // snapshot and only what came after it, instead of every stroke ever.
+    const oldest = this.log.length ? this.log[0].seq : this.seq + 1;
+    const snap = this.snapshot && (from === 0 || from < oldest - 1) ? this.snapshot : null;
     const welcome: ServerControl = {
       type: "welcome",
       you: peer,
@@ -128,29 +178,59 @@ export class Board {
       boardTime: this.now() - this.created,
       expiresAt: this.expiresAt(),
       clearSeq: this.clearSeq,
+      ...(snap ? { snapshot: snap.seq } : {}),
     };
     conn.send(JSON.stringify(welcome));
-    // History the browser doesn't have yet. If `since` is ahead of us (the
-    // server restarted), send everything.
-    const from = since > this.seq ? 0 : since;
-    for (const entry of this.log) if (entry.seq > from) conn.send(entry.data);
+    if (snap) {
+      conn.send(snap.frame);
+      for (const e of this.log) {
+        if (e.seq <= snap.seq) continue;
+        if (e.clientId === snap.keeperId && e.seq <= snap.upTo) continue; // already in the picture
+        conn.send(e.data);
+      }
+    } else {
+      for (const e of this.log) if (e.seq > from) conn.send(e.data);
+    }
     this.broadcast(JSON.stringify({ type: "join", peer } satisfies ServerControl));
     this.clients.set(peer.id, client);
     this.lastPresence = this.now();
+    this.electKeeper();
     return peer;
+  }
+
+  /** The host's browser keeps the snapshot if it can, otherwise whoever has been here longest. */
+  private electKeeper(): void {
+    let best: Client | null = null;
+    for (const c of this.clients.values()) {
+      if (!c.canKeep) continue;
+      if (!best || (c.isHost && !best.isHost) || (c.isHost === best.isHost && c.order < best.order)) best = c;
+    }
+    const id = best ? best.peer.id : null;
+    if (id === this.keeperId) return;
+    const old = this.keeperId !== null ? this.clients.get(this.keeperId) : undefined;
+    if (old) {
+      old.mark = null;
+      old.conn.send(JSON.stringify({ type: "keeper", on: false } satisfies ServerControl));
+    }
+    this.keeperId = id;
+    if (best) best.conn.send(JSON.stringify({ type: "keeper", on: true } satisfies ServerControl));
   }
 
   leave(id: number): void {
     if (!this.clients.delete(id)) return;
     this.lastPresence = this.now();
     this.broadcast(JSON.stringify({ type: "leave", id } satisfies ServerControl));
+    if (id === this.keeperId) {
+      this.keeperId = null;
+      this.electKeeper();
+    }
   }
 
   /** A text frame from painter `id`. Returns false if the painter should be dropped. */
   receiveText(id: number, text: string): boolean {
     const client = this.clients.get(id);
     if (!client) return false;
-    let msg: { type?: unknown; name?: unknown; secret?: unknown };
+    let msg: { type?: unknown; name?: unknown; secret?: unknown; seq?: unknown };
     try {
       msg = JSON.parse(text);
     } catch {
@@ -165,6 +245,14 @@ export class Board {
       case "clear":
         if (client.isHost) this.clear();
         return true;
+      case "snapshot": {
+        // Ignored unless it comes from the keeper and makes sense; never a reason to drop anyone.
+        const seq = msg.seq;
+        if (client.peer.id !== this.keeperId || typeof seq !== "number" || !Number.isInteger(seq)) return true;
+        if (seq < this.clearSeq || seq > this.seq) return true;
+        client.mark = { seq, upTo: this.seq };
+        return true;
+      }
       default:
         return false;
     }
@@ -198,6 +286,7 @@ export class Board {
     if (this.hostHash && timingSafeEqual(this.hostHash, hash)) {
       client.isHost = true;
       client.conn.send(JSON.stringify({ type: "host" } satisfies ServerControl));
+      this.electKeeper();
     }
     return true;
   }
@@ -210,6 +299,8 @@ export class Board {
     this.clearSeq = this.seq;
     this.log = [];
     this.logBytes = 0;
+    this.dropSnapshot();
+    for (const c of this.clients.values()) c.mark = null;
     this.broadcast(JSON.stringify({ type: "clear", clearSeq: this.clearSeq } satisfies ServerControl));
   }
 
@@ -226,7 +317,7 @@ export class Board {
         const t = this.now();
         this.seq++;
         const stamped = encodeStamped(chunk, this.seq, id, t - this.created);
-        this.log.push({ seq: this.seq, data: stamped });
+        this.log.push({ seq: this.seq, data: stamped, clientId: id });
         this.logBytes += stamped.byteLength;
         const wasIdle = this.lastStroke === null;
         this.lastStroke = t;
@@ -240,9 +331,43 @@ export class Board {
         if (client.cursors.take(1)) this.broadcast(encodeCursorStamped(id, c.x, c.y), id);
         return true;
       }
+      case MSG_SNAPSHOT:
+        return this.storeSnapshot(client, data);
       default:
         return false;
     }
+  }
+
+  /** The keeper's picture of the sheet. Returns false only for a malformed frame. */
+  private storeSnapshot(client: Client, data: Uint8Array): boolean {
+    if (data.byteLength > SNAPSHOT_MAX_BYTES + 16) return false;
+    const frame = decodeSnapshot(data);
+    if (!frame) return false;
+    const mark = client.mark;
+    client.mark = null;
+    // Not (or no longer) the keeper, nothing announced, or too often: ignore.
+    if (client.peer.id !== this.keeperId || !mark || !client.snapshots.take(1)) return true;
+    if (mark.seq < this.clearSeq) return true;
+    const out = encodeSnapshot(MSG_SNAPSHOT_STAMPED, { ...frame, seq: mark.seq });
+    const freed = this.snapshot?.frame.byteLength ?? 0;
+    if (snapshotBytesTotal - freed + out.byteLength > LIMITS.snapshotTotalBytes) return true;
+    this.dropSnapshot();
+    this.snapshot = { seq: mark.seq, keeperId: client.peer.id, upTo: mark.upTo, frame: out };
+    snapshotBytesTotal += out.byteLength;
+    // History the snapshot covers is only needed by browsers that were here
+    // all along; once the log gets big, let it go.
+    if (this.logBytes > LIMITS.logBytes / 2) {
+      const keep = this.log.filter((e) => e.seq > mark.seq);
+      this.logBytes = keep.reduce((n, e) => n + e.data.byteLength, 0);
+      this.log = keep;
+    }
+    return true;
+  }
+
+  private dropSnapshot(): void {
+    if (!this.snapshot) return;
+    snapshotBytesTotal -= this.snapshot.frame.byteLength;
+    this.snapshot = null;
   }
 
   /** Remind everyone when the sheet dries up (it moves later with every stroke). */
@@ -260,6 +385,7 @@ export class Board {
     this.clients.clear();
     this.log = [];
     this.logBytes = 0;
+    this.dropSnapshot();
   }
 
   private broadcast(data: Uint8Array | string, except?: number): void {

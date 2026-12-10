@@ -12,8 +12,8 @@ Puddle is deliberately simple and covers one scenario only: a low-effort way to 
 
 ## How it's built
 
-- `web/`: the page (Vite, TypeScript, WebGL2). The paint simulation is in `src/engine/` and mixes pigments with Kubelka-Munk.
-- `server/`: a small Node server using `ws` that relays strokes between the painters on a sheet. Boards are kept in memory.
+- `web/`: the page (Vite, TypeScript, WebGL2). The paint simulation is in `src/engine/` and mixes pigments with Kubelka-Munk. It only simulates the parts of the sheet that are wet. Slower devices step down to fewer steps and a coarser simulation by themselves. Browsers without WebGL2 get a plain 2D canvas fallback without running paint.
+- `server/`: a small Node server using `ws` that relays strokes between the painters on a sheet. Boards are kept in memory. One painter's browser sends a snapshot of the sheet every half minute, so latecomers load a picture plus the last few strokes instead of replaying everything.
 - `shared/`: the wire format and the word lists for sheet names, used by both.
 
 ## Run it locally

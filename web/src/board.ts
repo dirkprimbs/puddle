@@ -1,7 +1,20 @@
 // A shared sheet: painting, the tool tray, other painters' strokes and cursors.
 
-import { cleanName, encodeCursor, filterNameInput, seedFromSlug, type Peer, type ServerControl, type StampedChunk } from "../../shared/protocol.ts";
-import { Engine, PARAMS, SHEET_H, SHEET_W, STEP_SECONDS } from "./engine/engine";
+import {
+  cleanName,
+  encodeCursor,
+  encodeSnapshot,
+  filterNameInput,
+  MSG_SNAPSHOT,
+  seedFromSlug,
+  type Peer,
+  type ServerControl,
+  type SnapshotFrame,
+  type StampedChunk,
+} from "../../shared/protocol.ts";
+import { Engine, PARAMS, QUALITIES, SHEET_H, SHEET_W, type Quality } from "./engine/engine";
+import { SimpleEngine } from "./engine/simple";
+import type { PaintEngine } from "./engine/types";
 import { PIGMENTS, swatchCss } from "./engine/pigments";
 import { BoardSocket, serverBase, type Status } from "./net/socket";
 import { OutgoingStroke, RemoteStrokes } from "./net/strokes";
@@ -24,10 +37,19 @@ const ICONS: Record<Tool, { label: string; svg: string }> = {
   },
 };
 
-/** Simulation keeps running this long after the last wet stroke, then rests. */
-const SETTLE_AFTER_MS = 120_000;
-/** History replay: never simulate more than this many steps for one gap (40 s: everything has dried). */
-const MAX_GAP_STEPS = 2400;
+/** Catching up: a pause between two strokes longer than this is skipped by letting the paint dry at once. */
+const REPLAY_REAL_GAP_S = 2;
+/** Catching up: at most this much time per frame, so the page keeps responding. */
+const REPLAY_BUDGET_MS = 10;
+/** The keeper sends a fresh snapshot this often while the sheet changes. */
+const SNAPSHOT_EVERY_MS = 30_000;
+/** Quality: step down when frames take longer than this on average while paint is wet... */
+const SLOW_FRAME_MS = 45;
+/** ...measured over this long, */
+const QUALITY_WINDOW_MS = 3000;
+/** ...or right away after a single frame this slow. */
+const AWFUL_FRAME_MS = 1000;
+const QUALITY_KEY = "puddle-quality";
 const CURSOR_EVERY_MS = 66;
 /** A finger waits this long (or until it moves) before painting, so a two-finger pinch leaves no dab. */
 const TOUCH_HOLD_MS = 90;
@@ -37,7 +59,7 @@ export function startBoard(slug: string): void {
   document.getElementById("board")!.hidden = false;
   document.title = `${slug} · Puddle`;
 
-  const canvas = document.getElementById("sheet") as HTMLCanvasElement;
+  let canvas = document.getElementById("sheet") as HTMLCanvasElement;
   const cursorEl = document.getElementById("cursor") as HTMLDivElement;
   const cursorsEl = document.getElementById("cursors") as HTMLDivElement;
   const statusEl = document.getElementById("status") as HTMLButtonElement;
@@ -52,16 +74,54 @@ export function startBoard(slug: string): void {
   };
   const currentSize = (): Size => state.sizes[state.tool];
 
-  const seedParam = new URLSearchParams(location.search).get("seed");
-  let engine: Engine;
+  // ---- the paint engine: watercolor on the graphics card, or the plain fallback ----
+
+  const params = new URLSearchParams(location.search);
+  const seedParam = params.get("seed");
+  const seed = seedParam ? Number(seedParam) || 1 : seedFromSlug(slug);
+  let engine: PaintEngine;
+  let gl: Engine | null = null;
+  let simpleBecause = "";
   try {
-    engine = new Engine(canvas, seedParam ? Number(seedParam) || 1 : seedFromSlug(slug));
+    if (params.has("simple") || sessionStorage.getItem("puddle-simple") === "1") throw new Error("simple mode requested");
+    const asked = params.get("quality") ?? localStorage.getItem(QUALITY_KEY);
+    const quality = asked !== null && QUALITIES[Number(asked)] ? (Number(asked) as Quality) : undefined;
+    gl = new Engine(canvas, seed, { quality, half: params.get("gl") === "half" });
+    engine = gl;
+    if (quality === undefined) {
+      // First visit on this device: measure, and start at a quality it can carry.
+      const ms = gl.benchmark();
+      const q: Quality = ms <= 20 ? 0 : ms <= 40 ? 1 : ms <= 120 ? 2 : 3;
+      gl.setQuality(q);
+      localStorage.setItem(QUALITY_KEY, String(q));
+    }
   } catch (e) {
-    document.getElementById("board")!.hidden = true;
-    document.getElementById("error-why")!.textContent = (e as Error).message;
-    document.getElementById("error")!.hidden = false;
-    throw e;
+    simpleBecause = (e as Error).message;
+    // A canvas that ever had a WebGL context can't draw in 2D: start from a fresh one.
+    const fresh = canvas.cloneNode() as HTMLCanvasElement;
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    gl = null;
+    try {
+      engine = new SimpleEngine(canvas, seed);
+    } catch (e2) {
+      document.getElementById("board")!.hidden = true;
+      document.getElementById("error-why")!.textContent = `${simpleBecause} ${(e2 as Error).message}`;
+      document.getElementById("error")!.hidden = false;
+      throw e2;
+    }
   }
+
+  // The graphics driver can drop the sheet (memory pressure, a GPU reset). Reload;
+  // if it keeps happening, the next load uses the plain fallback.
+  canvas.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    const last = Number(sessionStorage.getItem("puddle-lost") || 0);
+    sessionStorage.setItem("puddle-lost", String(Date.now()));
+    if (Date.now() - last < 60_000) sessionStorage.setItem("puddle-simple", "1");
+    toast("The graphics card dropped the sheet. Reloading…");
+    setTimeout(() => location.reload(), 900);
+  });
 
   // ---- layout: the sheet fits the window above the tray; two fingers zoom and turn it ----
 
@@ -179,16 +239,25 @@ export function startBoard(slug: string): void {
 
   const peers = new Map<number, { peer: Peer; el: HTMLDivElement; x: number; y: number; seen: number }>();
   const remote = new RemoteStrokes(engine);
-  let lastWet = -Infinity;
-  remote.onWet = () => (lastWet = performance.now());
 
-  /** History waiting to be replayed on the next frame. */
+  /** History waiting to be replayed on the next frames. */
   let history: StampedChunk[] = [];
   let historyUntil = 0;
+  /** the welcome announced a snapshot that hasn't been loaded yet */
+  let snapshotPending = false;
+  /** history replayed, but the sheet hasn't been brought up to the present yet */
+  let replayOpen = false;
+  /** this browser keeps the sheet's snapshot up to date for late joiners */
+  let isKeeper = false;
+  let lastSnapshotAt = 0;
+  let sheetChanged = false;
+  let snapshotBusy = false;
   let boardTimeAtWelcome = 0;
   let welcomedAt = 0;
   /** board time up to which the sheet has been simulated during replay */
   let replayClock = 0;
+  /** the sheet has caught up once; later reconnects just add what was missed */
+  let live = false;
   let expiresAt = 0;
   let status: Status = "connecting";
 
@@ -259,6 +328,7 @@ export function startBoard(slug: string): void {
     if (status !== "open" && !paintersEl.hidden) togglePainters(false);
     showPainters();
     if (status === "connecting") statusEl.textContent = "Connecting…";
+    else if (status === "open" && catchingUp()) statusEl.textContent = "Fetching the painting…";
     else if (status === "offline") statusEl.textContent = "Offline, reconnecting…";
     else if (status === "closed") statusEl.textContent = "";
     else {
@@ -378,7 +448,7 @@ export function startBoard(slug: string): void {
   });
   meInput.addEventListener("blur", commitName);
 
-  const socket = new BoardSocket(serverBase(), slug, localStorage.getItem(NAME_KEY) ?? "", {
+  const socket = new BoardSocket(serverBase(), slug, localStorage.getItem(NAME_KEY) ?? "", !!gl, {
     control(msg: ServerControl) {
       switch (msg.type) {
         case "welcome":
@@ -390,7 +460,17 @@ export function startBoard(slug: string): void {
           hostTools.hidden = true;
           socket.sendControl({ type: "host", secret: hostSecret() });
           if (msg.clearSeq > knownClearSeq) clearSheet(msg.clearSeq);
+          if (msg.snapshot !== undefined) {
+            // The sheet will be replaced by the snapshot; anything older is moot.
+            snapshotPending = true;
+            history = [];
+            remote.reset();
+            knownClearSeq = msg.clearSeq;
+          }
           historyUntil = msg.seq;
+          replayOpen = true;
+          // Already live: this sheet kept drying while we were offline, so missed strokes go on as they are.
+          if (live && msg.snapshot === undefined) replayClock = Infinity;
           boardTimeAtWelcome = msg.boardTime;
           welcomedAt = performance.now();
           expiresAt = msg.expiresAt;
@@ -415,6 +495,12 @@ export function startBoard(slug: string): void {
         case "expires":
           expiresAt = msg.expiresAt;
           break;
+        case "keeper":
+          isKeeper = msg.on;
+          // The first picture a little later, then every half minute while the sheet changes.
+          lastSnapshotAt = performance.now() - SNAPSHOT_EVERY_MS + 5000;
+          sheetChanged = true;
+          break;
         case "host":
           isHost = true;
           hostTools.hidden = false;
@@ -434,8 +520,19 @@ export function startBoard(slug: string): void {
       showStatus();
     },
     stroke(c) {
+      sheetChanged = true;
       if (c.seq <= historyUntil) history.push(c);
       else remote.receive(c, performance.now());
+    },
+    snapshot(s: SnapshotFrame) {
+      engine
+        .loadSnapshot(s)
+        .catch((e) => console.warn("Puddle: snapshot unreadable, painting from the strokes we have", e))
+        .finally(() => {
+          snapshotPending = false;
+          replayClock = 0;
+          showStatus();
+        });
     },
     cursor(c) {
       const p = peers.get(c.clientId);
@@ -451,23 +548,51 @@ export function startBoard(slug: string): void {
     },
   });
 
-  /** Paint the history, letting the paper dry between strokes as it did for the painters. */
+  /** True until the sheet shows what the others see: snapshot loaded and history painted. */
+  function catchingUp(): boolean {
+    return snapshotPending || history.length > 0 || replayOpen;
+  }
+
+  /** Let the sheet dry from the replay clock up to board time t: short pauses for real, long ones at once. */
+  function dryUntil(t: number): void {
+    const gap = (t - replayClock) / 1000;
+    if (gap > REPLAY_REAL_GAP_S) engine.fastDry();
+    else for (let i = Math.round(gap / engine.stepSeconds); i > 0; i--) engine.step();
+    replayClock = Math.max(replayClock, t);
+  }
+
+  /** Paint the history a little each frame, so the page keeps responding. */
   function replayHistory(): void {
-    if (!history.length) return;
-    const batch = history;
-    history = [];
-    for (const c of batch) {
-      const gap = Math.min(MAX_GAP_STEPS, Math.max(0, Math.round((c.time - replayClock) / 1000 / STEP_SECONDS)));
-      for (let i = 0; i < gap; i++) engine.step();
-      replayClock = Math.max(replayClock, c.time);
+    if (snapshotPending || (!history.length && !replayOpen)) return;
+    const t0 = performance.now();
+    while (history.length && performance.now() - t0 < REPLAY_BUDGET_MS) {
+      const c = history.shift()!;
+      dryUntil(c.time);
       remote.replay(c);
     }
-    // Catch up to now.
-    const now = boardTimeAtWelcome + (performance.now() - welcomedAt);
-    const gap = Math.min(MAX_GAP_STEPS, Math.max(0, Math.round((now - replayClock) / 1000 / STEP_SECONDS)));
-    for (let i = 0; i < gap; i++) engine.step();
-    replayClock = now;
-    lastWet = performance.now();
+    if (history.length) return;
+    // Bring the sheet up to the present.
+    dryUntil(boardTimeAtWelcome + (performance.now() - welcomedAt));
+    replayOpen = false;
+    live = true;
+    showStatus();
+  }
+
+  /** The keeper's job: a fresh picture of the sheet for late joiners, when nothing is half-painted. */
+  function maybeSendSnapshot(now: number): void {
+    if (!isKeeper || snapshotBusy || !sheetChanged || now - lastSnapshotAt < SNAPSHOT_EVERY_MS) return;
+    if (catchingUp() || strokes.size || outgoing.length || remote.busy || !socket.open) return;
+    const pic = engine.exportSnapshot();
+    if (!pic) return;
+    const seq = socket.lastSeq;
+    socket.sendControl({ type: "snapshot", seq });
+    snapshotBusy = true;
+    lastSnapshotAt = now;
+    sheetChanged = false;
+    pic
+      .then((p) => socket.sendSnapshot(encodeSnapshot(MSG_SNAPSHOT, { seq, ...p })))
+      .catch((e) => console.warn("Puddle: snapshot failed", e))
+      .finally(() => (snapshotBusy = false));
   }
 
   // ---- painting ----
@@ -495,10 +620,7 @@ export function startBoard(slug: string): void {
     for (const pt of pts) {
       s.out.add(pt.x, pt.y, pt.p);
       const dabs = s.stroke.add(pt);
-      if (dabs.length) {
-        engine.stamp(s.stroke.stampFor(dabs));
-        if (TOOLS[s.stroke.tool].kind === "wet") lastWet = performance.now();
-      }
+      if (dabs.length) engine.stamp(s.stroke.stampFor(dabs));
     }
   }
 
@@ -543,6 +665,8 @@ export function startBoard(slug: string): void {
   }
 
   canvas.addEventListener("pointerdown", (e) => {
+    // Until the painting has arrived, a stroke would be painted over by it.
+    if (catchingUp()) return;
     if (e.pointerType === "touch") {
       canvas.setPointerCapture(e.pointerId);
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -650,6 +774,35 @@ export function startBoard(slug: string): void {
   let prev = performance.now();
   let lastStatus = 0;
 
+  // ---- quality: a device that can't keep up with wet paint steps down, and remembers ----
+
+  let speedFrom = 0, speedFrames = 0, speedLast = 0;
+  function watchSpeed(now: number, simulating: boolean): void {
+    if (!gl || gl.quality >= QUALITIES.length - 1 || !simulating || document.hidden) {
+      speedFrom = 0;
+      return;
+    }
+    const frameMs = now - speedLast;
+    speedLast = now;
+    if (!speedFrom) {
+      speedFrom = now;
+      speedFrames = 0;
+      return;
+    }
+    speedFrames++;
+    let avg = frameMs;
+    if (frameMs < AWFUL_FRAME_MS) {
+      if (now - speedFrom < QUALITY_WINDOW_MS || speedFrames < 5) return;
+      avg = (now - speedFrom) / speedFrames;
+    }
+    speedFrom = 0;
+    if (avg <= SLOW_FRAME_MS) return;
+    const q = (gl.quality + 1) as Quality;
+    gl.setQuality(q);
+    localStorage.setItem(QUALITY_KEY, String(q));
+    console.info(`Puddle: frames took ${avg.toFixed(0)} ms, now at quality ${q}`, gl.info());
+  }
+
   function frame(now: number): void {
     const dt = Math.min(0.1, (now - prev) / 1000);
     prev = now;
@@ -658,25 +811,31 @@ export function startBoard(slug: string): void {
 
     // Send what our strokes have gathered.
     for (let i = outgoing.length - 1; i >= 0; i--) {
-      for (const msg of outgoing[i].flush(now)) socket.send(msg);
+      const msgs = outgoing[i].flush(now);
+      if (msgs.length) sheetChanged = true;
+      for (const msg of msgs) socket.send(msg);
       if (outgoing[i].done) outgoing.splice(i, 1);
     }
 
     sendCursor(now);
-    remote.tick(now);
+    // Live strokes wait until the history under them is painted.
+    if (!catchingUp()) remote.tick(now);
 
-    if (now - lastWet < SETTLE_AFTER_MS) {
+    let n = 0;
+    if (engine.busy) {
       acc += dt;
-      let n = 0;
-      while (acc >= STEP_SECONDS && n < 3) {
+      const stepS = engine.stepSeconds;
+      while (acc >= stepS && n < 3) {
         engine.step();
-        acc -= STEP_SECONDS;
+        acc -= stepS;
         n++;
       }
       if (n === 3) acc = 0;
     } else {
       acc = 0;
     }
+    watchSpeed(now, n > 0 && !catchingUp());
+    maybeSendSnapshot(now);
     if (pendingTouch && now - pendingTouch.at > TOUCH_HOLD_MS) commitPending();
     engine.render(view, dpr);
 
@@ -723,14 +882,22 @@ export function startBoard(slug: string): void {
       }
       out.end();
       outgoing.push(out);
-      if (TOOLS[tool].kind === "wet") lastWet = performance.now();
     },
-    /** Run n simulation steps right away (n / 60 seconds of drying). */
+    /** Run n simulation steps right away (n × engine.stepSeconds of drying). */
     steps(n: number) {
       for (let i = 0; i < n; i++) engine.step();
     },
     clear: () => engine.clear(),
+    info: () => ({ ...engine.info(), catchingUp: catchingUp(), keeper: isKeeper, simpleBecause }),
+    setQuality: (q: Quality) => gl?.setQuality(q),
+    /** Send a snapshot now if this browser is the keeper (tests). */
+    snapshotNow() {
+      lastSnapshotAt = -Infinity;
+      sheetChanged = true;
+      maybeSendSnapshot(performance.now());
+    },
   };
+  if (simpleBecause) toast("Simple paint mode: this browser isn't offering graphics acceleration.");
 }
 
 function formatLeft(ms: number): string {

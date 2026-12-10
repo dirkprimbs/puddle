@@ -26,6 +26,10 @@ export const LIMITS = {
   renamesPerMinute: 6,
   /** host-secret attempts per minute per painter (no guessing) */
   hostTriesPerMinute: 5,
+  /** least time between two snapshot uploads from the keeper */
+  snapshotEverySeconds: 10,
+  /** snapshot pictures kept in memory across all boards */
+  snapshotTotalBytes: env("PUDDLE_SNAPSHOT_TOTAL_BYTES", 160 * 1024 * 1024),
   /** least time between two clears */
   clearEveryMs: 3000,
   /** stroke history kept per board before it stops accepting strokes */

@@ -1,11 +1,11 @@
 // Dev only (?scene): paints a fixed test sheet and shows it at 1:1 as a PNG,
 // so engine changes can be compared by eye. ?view=x,y pans the 1:1 view.
 
-import type { Engine } from "../engine/engine";
+import type { PaintEngine } from "../engine/types";
 import type { Size, Tool } from "../tools/brush";
 
 interface Hooks {
-  engine: Engine;
+  engine: PaintEngine;
   paint(tool: Tool, pigment: number, size: Size, points: [number, number, number?][]): void;
   steps(n: number): void;
   clear(): void;

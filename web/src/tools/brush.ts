@@ -2,7 +2,7 @@
 // Pure logic, no WebGL, so it can be tested and later replayed from the network.
 
 import { SIZE_MAX, SIZE_MIN, TOOL_NAMES } from "../../../shared/protocol.ts";
-import type { Dab, Stamp } from "../engine/engine";
+import type { Dab, Stamp } from "../engine/types";
 
 export type Tool = (typeof TOOL_NAMES)[number];
 export { SIZE_MAX, SIZE_MIN };
@@ -124,6 +124,8 @@ export class Stroke {
       scrub: s.scrub,
       mix: this.mix,
       dabs,
+      stroke: this,
+      tool: this.tool,
     };
   }
 }

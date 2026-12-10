@@ -3,12 +3,15 @@
 import {
   type ClientControl,
   decodeCursorStamped,
+  decodeSnapshot,
   decodeStamped,
   messageType,
   MSG_CURSOR_STAMPED,
+  MSG_SNAPSHOT_STAMPED,
   MSG_STROKE_STAMPED,
   type Cursor,
   type ServerControl,
+  type SnapshotFrame,
   type StampedChunk,
 } from "../../../shared/protocol.ts";
 
@@ -18,6 +21,7 @@ export interface SocketHandlers {
   control(msg: ServerControl): void;
   stroke(chunk: StampedChunk): void;
   cursor(c: Cursor): void;
+  snapshot(s: SnapshotFrame): void;
   status(s: Status, detail?: string): void;
 }
 
@@ -36,6 +40,8 @@ export class BoardSocket {
   lastSeq = 0;
   /** the name this painter chose, sent with every (re)connect */
   name: string;
+  /** this browser can take snapshots of the sheet for late joiners */
+  canKeep = false;
   private ws: WebSocket | null = null;
   private queue: Uint8Array<ArrayBuffer>[] = [];
   private retry = 500;
@@ -44,8 +50,9 @@ export class BoardSocket {
   private slug: string;
   private h: SocketHandlers;
 
-  constructor(base: string, slug: string, name: string, handlers: SocketHandlers) {
+  constructor(base: string, slug: string, name: string, canKeep: boolean, handlers: SocketHandlers) {
     this.name = name;
+    this.canKeep = canKeep;
     this.base = base;
     this.slug = slug;
     this.h = handlers;
@@ -58,6 +65,7 @@ export class BoardSocket {
     this.h.status("connecting");
     const q = new URLSearchParams({ since: String(this.lastSeq) });
     if (this.name) q.set("name", this.name);
+    if (this.canKeep) q.set("keep", "1");
     const ws = new WebSocket(`${this.base}/b/${encodeURIComponent(this.slug)}?${q}`);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
@@ -87,6 +95,11 @@ export class BoardSocket {
       } else if (type === MSG_CURSOR_STAMPED) {
         const c = decodeCursorStamped(buf);
         if (c) this.h.cursor(c);
+      } else if (type === MSG_SNAPSHOT_STAMPED) {
+        const s = decodeSnapshot(buf);
+        if (!s) return;
+        this.lastSeq = Math.max(this.lastSeq, s.seq);
+        this.h.snapshot(s);
       }
     };
     ws.onclose = (e) => {
@@ -110,6 +123,11 @@ export class BoardSocket {
   send(data: Uint8Array<ArrayBuffer>, keep = true): void {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
     else if (keep && this.queue.length < MAX_QUEUE) this.queue.push(data);
+  }
+
+  /** A snapshot picture, only on the open connection (it belongs to the "snapshot" message just sent). */
+  sendSnapshot(data: Uint8Array<ArrayBuffer>): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
   }
 
   /** A control message; dropped while offline (the name goes along on reconnect anyway). */

@@ -2,7 +2,7 @@
 // replaying everyone else's through the same brush logic at its original pace.
 
 import { encodeStroke, TOOL_NAMES, type StampedChunk, type StrokePoint } from "../../../shared/protocol.ts";
-import type { Engine } from "../engine/engine";
+import type { PaintEngine } from "../engine/types";
 import { singlePigment, Stroke, type Tool } from "../tools/brush";
 
 const FLUSH_MS = 50;
@@ -84,10 +84,9 @@ export class RemoteStrokes {
   private playing = new Map<string, Playing>();
   /** our own stroke ids, so our strokes coming back in history aren't painted twice */
   readonly mine = new Set<number>();
-  private engine: Engine;
-  onWet: () => void = () => {};
+  private engine: PaintEngine;
 
-  constructor(engine: Engine) {
+  constructor(engine: PaintEngine) {
     this.engine = engine;
   }
 
@@ -125,6 +124,11 @@ export class RemoteStrokes {
     if (c.end) this.playing.delete(`${c.clientId}:${c.strokeId}`);
   }
 
+  /** true while other painters' strokes are still being played */
+  get busy(): boolean {
+    return this.playing.size > 0;
+  }
+
   /** Forget strokes still playing (the sheet was cleared). */
   reset(): void {
     this.playing.clear();
@@ -147,6 +151,5 @@ export class RemoteStrokes {
       const dabs = p.stroke.add(pt);
       if (dabs.length) this.engine.stamp(p.stroke.stampFor(dabs));
     }
-    if (p.stroke.tool !== "pencil" && points.length) this.onWet();
   }
 }

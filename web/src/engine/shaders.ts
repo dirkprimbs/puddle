@@ -1,10 +1,12 @@
-// GLSL for the watercolor simulation. All simulation passes run at the sheet's
-// resolution and read neighbours with texelFetch. y = 0 is the bottom row.
+// GLSL for the watercolor simulation. Simulation passes run at the simulation
+// resolution (the sheet's, or half of it on slow devices) and read neighbours
+// with texelFetch. y = 0 is the bottom row. Passes are drawn as quads over the
+// tiles that are wet, so dry paper costs nothing.
 //
-// Fields:
-//   W      R32F   water on the paper
-//   wetA/B RGBA32F pigment suspended in the water (8 pigments)
-//   dryA/B RGBA32F pigment settled into the paper (and pencil)
+// Fields (32-bit floats, or 16-bit on devices that can only render those):
+//   W      R      water on the paper
+//   wetA/B RGBA   pigment suspended in the water (8 pigments)
+//   dryA/B RGBA   pigment settled into the paper (and pencil)
 //   paper  RGBA16F r = surface height 0..1 (grain), fixed per sheet
 
 import { glslPigmentArrays } from "./pigments";
@@ -16,8 +18,42 @@ precision highp float;
 precision highp int;
 `;
 
+/** Vertex shader for everything: quads in clip space, from a buffer. */
+export const QUAD_VS = `#version 300 es
+layout(location = 0) in vec2 aPos;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
+
+/**
+ * Stochastic rounding for 16-bit fields: a value nudged by up to half a step
+ * of its own precision rounds up or down by chance, so tiny per-step changes
+ * (evaporation, settling) still add up correctly on average.
+ */
+const DITHER = `
+uniform float uDither;
+uniform float uDitherBias; // -0.5 where the GPU rounds to nearest, 0 where it truncates
+uniform float uSeed;
+float hash13(vec3 p3) {
+  p3 = fract(p3 * 0.1031);
+  p3 += dot(p3, p3.zyx + 31.32);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float dith(float v, float r) {
+  if (uDither == 0.0 || v == 0.0) return v;
+  return v + sign(v) * (r + uDitherBias) * exp2(floor(log2(abs(v))) - 10.0);
+}
+vec4 dith4(vec4 v, float r) {
+  return vec4(dith(v.x, r), dith(v.y, fract(r + 0.37)), dith(v.z, fract(r + 0.61)), dith(v.w, fract(r + 0.83)));
+}
+float rnd(float salt) {
+  return hash13(vec3(gl_FragCoord.xy, uSeed * 97.0 + salt));
+}
+`;
+
 export const PAPER_FS = `${HEADER}
 uniform float uSeed;
+uniform float uScale; // simulation cells per sheet pixel: 1 or 0.5
 out vec4 o;
 
 float hash(vec2 p) {
@@ -42,19 +78,32 @@ float worley(vec2 p) {
   }
   return sqrt(d);
 }
-void main() {
-  vec2 p = gl_FragCoord.xy;
+float height(vec2 p) {
   // Cold-press: rounded bumps, a finer tooth on top, slow cockling underneath.
   float bumps = 1.0 - worley(p / 7.5);
   float tooth = vnoise(p / 1.7) * 0.6 + vnoise(p / 3.3) * 0.4;
   float felt = vnoise(vec2(p.x / 26.0, p.y / 5.0)) * 0.5 + vnoise(vec2(p.x / 6.0, p.y / 22.0)) * 0.5;
   float cockle = vnoise(p / 170.0);
-  float h = bumps * 0.5 + tooth * 0.22 + felt * 0.13 + cockle * 0.15;
-  o = vec4(clamp(h, 0.0, 1.0), 0.0, 0.0, 1.0);
+  return clamp(bumps * 0.5 + tooth * 0.22 + felt * 0.13 + cockle * 0.15, 0.0, 1.0);
+}
+void main() {
+  if (uScale >= 1.0) {
+    o = vec4(height(gl_FragCoord.xy), 0.0, 0.0, 1.0);
+    return;
+  }
+  // A coarser cell is the average of the sheet pixels it covers.
+  vec2 b = floor(gl_FragCoord.xy) * 2.0;
+  float h = height(b + vec2(0.5, 0.5)) + height(b + vec2(1.5, 0.5)) + height(b + vec2(0.5, 1.5)) + height(b + vec2(1.5, 1.5));
+  o = vec4(h * 0.25, 0.0, 0.0, 1.0);
 }`;
 
-/** Wash and water brush: add water and pigment, pick settled paint back up, push wet paint along the stroke. */
-export const DAB_WET_FS = `${HEADER}
+/**
+ * Wash and water brush: add water and pigment, pick settled paint back up,
+ * push wet paint along the stroke. WebGL2 only promises four render targets,
+ * so this runs twice with the same inputs: once writing the water and wet
+ * pigment, once the settled pigment.
+ */
+export const dabWetFs = (part: "wet" | "dry") => `${HEADER}
 uniform sampler2D uW, uWetA, uWetB, uDryA, uDryB, uPaper;
 uniform int uCount;
 uniform vec4 uDab[${MAX_DABS}];   // x, y, radius, brush load 0..1
@@ -62,11 +111,10 @@ uniform vec4 uDir[${MAX_DABS}];   // movement since the previous dab (sim px)
 uniform float uWater, uPigment, uSmudge, uScrub;
 uniform vec4 uPigA, uPigB;
 uniform vec2 uSize;
-layout(location = 0) out vec4 oW;
+${part === "wet" ? `layout(location = 0) out vec4 oW;
 layout(location = 1) out vec4 oA;
-layout(location = 2) out vec4 oB;
-layout(location = 3) out vec4 oDA;
-layout(location = 4) out vec4 oDB;
+layout(location = 2) out vec4 oB;` : `layout(location = 0) out vec4 oDA;
+layout(location = 1) out vec4 oDB;`}
 
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy);
@@ -112,11 +160,10 @@ void main() {
     A += k * max(w * conc * uPigA - A, vec4(0.0));
     B += k * max(w * conc * uPigB - B, vec4(0.0));
   }
-  oW = vec4(min(w, 2.0), 0.0, 0.0, 1.0);
+${part === "wet" ? `  oW = vec4(min(w, 2.0), 0.0, 0.0, 1.0);
   oA = min(A, vec4(4.0));
-  oB = min(B, vec4(4.0));
-  oDA = DA;
-  oDB = DB;
+  oB = min(B, vec4(4.0));` : `  oDA = DA;
+  oDB = DB;`}
 }`;
 
 /** Pencil: dry pigment on the tops of the grain; more pressure reaches the dips. */
@@ -158,16 +205,17 @@ export const FLOW_FS = `${HEADER}
 uniform sampler2D uW, uWetA, uWetB, uPaper, uEdge;
 uniform vec2 uSize;
 uniform float uFlow, uGrav, uEvap, uEdgeEvap, uWet, uSpread, uCarry, uDrift;
+uniform float uK; // simulated time per step, in 1/60 s
 layout(location = 0) out vec4 oW;
 layout(location = 1) out vec4 oA;
 layout(location = 2) out vec4 oB;
-
+${DITHER}
 float flux(float wa, float ha, float wb, float hb) {
   if (wa < uWet * 0.5) return 0.0;
   float d = (wa + uGrav * ha) - (wb + uGrav * hb);
   if (d <= 0.0) return 0.0;
   float gate = wb > uWet ? 1.0 : smoothstep(uSpread, uSpread * 2.0, wa) * 0.5;
-  return min(uFlow * d * gate, wa * 0.2);
+  return min(uFlow * uK * d * gate, wa * 0.2);
 }
 
 void main() {
@@ -200,19 +248,19 @@ void main() {
     // and creeps toward the edge of the wet area, which darkens the rim
     if (w0 > uWet && wn > uWet) {
       float en = texelFetch(uEdge, q, 0).r;
-      rout += uDrift * max(0.0, en - e0);
-      rin += uDrift * max(0.0, e0 - en);
+      rout += uDrift * uK * max(0.0, en - e0);
+      rin += uDrift * uK * max(0.0, e0 - en);
     }
     A += rin * An - rout * A0;
     B += rin * Bn - rout * B0;
   }
   if (w0 > 0.0) {
     float edge = 1.0 - wetN / max(n, 1.0);
-    w -= uEvap + uEdgeEvap * edge;
+    w -= (uEvap + uEdgeEvap * edge) * uK;
   }
-  oW = vec4(max(w, 0.0), 0.0, 0.0, 1.0);
-  oA = max(A, vec4(0.0));
-  oB = max(B, vec4(0.0));
+  oW = vec4(max(dith(w, rnd(1.0)), 0.0), 0.0, 0.0, 1.0);
+  oA = max(dith4(A, rnd(2.0)), vec4(0.0));
+  oB = max(dith4(B, rnd(3.0)), vec4(0.0));
 }`;
 
 /** How close each wet pixel is to the edge of its wet area: 0 inside, up to ~1 at the rim. */
@@ -220,6 +268,7 @@ export const EDGE_FS = `${HEADER}
 uniform sampler2D uW;
 uniform vec2 uSize;
 uniform float uWet;
+uniform float uScale;
 out vec4 o;
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy);
@@ -227,7 +276,7 @@ void main() {
   if (texelFetch(uW, c, 0).r <= uWet) { o = vec4(0.0); return; }
   float dry = 0.0, total = 0.0;
   for (int ring = 1; ring <= 3; ring++) {
-    float r = float(ring) * 2.0;
+    float r = max(1.0, float(ring) * 2.0 * uScale);
     for (int k = 0; k < 8; k++) {
       float a = float(k) * 0.7853982 + float(ring) * 0.39;
       ivec2 q = c + ivec2(round(vec2(cos(a), sin(a)) * r));
@@ -244,11 +293,12 @@ void main() {
 export const SETTLE_FS = `${HEADER}
 uniform sampler2D uW, uWetA, uWetB, uDryA, uDryB, uPaper;
 uniform float uDep, uGran, uLift, uDryAt, uWFull;
+uniform float uK;
 layout(location = 0) out vec4 oWA;
 layout(location = 1) out vec4 oWB;
 layout(location = 2) out vec4 oDA;
 layout(location = 3) out vec4 oDB;
-
+${DITHER}
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy);
   float w = texelFetch(uW, c, 0).r;
@@ -257,21 +307,39 @@ void main() {
   vec4 dA = texelFetch(uDryA, c, 0), dB = texelFetch(uDryB, c, 0);
   float wetness = clamp(w / uWFull, 0.0, 1.0);
   float dep = uDep * (1.0 + uGran * (0.55 - h) * 2.0) * (1.15 - wetness);
-  dep = clamp(dep, 0.0, 1.0);
+  dep = 1.0 - pow(1.0 - clamp(dep, 0.0, 1.0), uK);
   if (w < uDryAt) dep = 1.0;
-  float lift = uLift * smoothstep(0.25, 0.9, wetness);
-  oWA = wA * (1.0 - dep) + dA * lift;
-  oWB = wB * (1.0 - dep) + dB * lift;
-  oDA = dA * (1.0 - lift) + wA * dep;
-  oDB = dB * (1.0 - lift) + wB * dep;
+  float lift = 1.0 - pow(1.0 - uLift * smoothstep(0.25, 0.9, wetness), uK);
+  float r = rnd(4.0);
+  oWA = dith4(wA * (1.0 - dep) + dA * lift, r);
+  oWB = dith4(wB * (1.0 - dep) + dB * lift, fract(r + 0.5));
+  oDA = dith4(dA * (1.0 - lift) + wA * dep, fract(r + 0.25));
+  oDB = dith4(dB * (1.0 - lift) + wB * dep, fract(r + 0.75));
 }`;
 
 /** Final picture at sheet resolution: Kubelka-Munk over lit paper, with a sheen where wet. */
 export const COMPOSITE_FS = `${HEADER}
 uniform sampler2D uW, uWetA, uWetB, uDryA, uDryB, uPaper;
-uniform vec2 uSize;
+uniform vec2 uSize;    // sheet pixels
+uniform vec2 uSimSize; // simulation cells
+uniform float uScale;  // simulation cells per sheet pixel
 uniform float uBump;
 out vec4 o;
+
+// A simulation field at this sheet pixel: the cell itself at full
+// resolution, smoothly interpolated between cells at half.
+vec4 field(sampler2D t, ivec2 c) {
+  if (uScale >= 1.0) return texelFetch(t, c, 0);
+  vec2 q = (vec2(c) + 0.5) * uScale - 0.5;
+  ivec2 b = ivec2(floor(q));
+  vec2 f = q - floor(q);
+  ivec2 hi = ivec2(uSimSize) - 1;
+  vec4 a = texelFetch(t, clamp(b, ivec2(0), hi), 0);
+  vec4 bx = texelFetch(t, clamp(b + ivec2(1, 0), ivec2(0), hi), 0);
+  vec4 by = texelFetch(t, clamp(b + ivec2(0, 1), ivec2(0), hi), 0);
+  vec4 bxy = texelFetch(t, clamp(b + ivec2(1, 1), ivec2(0), hi), 0);
+  return mix(mix(a, bx, f.x), mix(by, bxy, f.x), f.y);
+}
 ${glslPigmentArrays()}
 
 vec3 km(vec3 K, vec3 S, vec3 Rg) {
@@ -298,9 +366,9 @@ void main() {
   float lit = dot(n, L);
   vec3 Rg = PAPER * mix(0.86, 1.05, lit);
 
-  float w = texelFetch(uW, c, 0).r;
-  vec4 a = texelFetch(uDryA, c, 0) + texelFetch(uWetA, c, 0) * 1.1;
-  vec4 b = texelFetch(uDryB, c, 0) + texelFetch(uWetB, c, 0) * 1.1;
+  float w = field(uW, c).r;
+  vec4 a = field(uDryA, c) + field(uWetA, c) * 1.1;
+  vec4 b = field(uDryB, c) + field(uWetB, c) * 1.1;
   float amt[8] = float[](a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
   vec3 K = vec3(0.0), S = vec3(0.0);
   for (int i = 0; i < 8; i++) {
@@ -344,3 +412,132 @@ void main() {
   vec2 uv = clamp(vec2(s.x, uSize.y - s.y) / uSize, 0.0, 1.0);
   o = mix(desk, texture(uTex, uv), cover);
 }`;
+
+/** Copy n textures cell by cell (scratch back into the live fields). */
+export const copyFs = (n: number) => `${HEADER}
+${Array.from({ length: n }, (_, i) => `uniform sampler2D uT${i};\nlayout(location = ${i}) out vec4 o${i};`).join("\n")}
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy);
+${Array.from({ length: n }, (_, i) => `  o${i} = texelFetch(uT${i}, c, 0);`).join("\n")}
+}`;
+
+/** Wet-paint detector, step 1: is anything wet in each 8×8 block of cells? */
+export const MASK1_FS = `${HEADER}
+uniform sampler2D uW, uWetA, uWetB;
+uniform vec2 uSimSize;
+out vec4 o;
+void main() {
+  ivec2 base = ivec2(gl_FragCoord.xy) * 8;
+  ivec2 size = ivec2(uSimSize);
+  float wet = 0.0;
+  for (int y = 0; y < 8; y++)
+  for (int x = 0; x < 8; x++) {
+    ivec2 c = base + ivec2(x, y);
+    if (c.x >= size.x || c.y >= size.y) continue;
+    vec4 a = texelFetch(uWetA, c, 0), b = texelFetch(uWetB, c, 0);
+    wet = max(wet, max(texelFetch(uW, c, 0).r, dot(a + b, vec4(1.0))));
+  }
+  o = vec4(wet > 0.0 ? 1.0 : 0.0, 0.0, 0.0, 1.0);
+}`;
+
+/** Wet-paint detector, step 2: one value per 32×32 tile, from 4×4 blocks. */
+export const MASK2_FS = `${HEADER}
+uniform sampler2D uM;
+out vec4 o;
+void main() {
+  ivec2 base = ivec2(gl_FragCoord.xy) * 4;
+  ivec2 size = textureSize(uM, 0);
+  float wet = 0.0;
+  for (int y = 0; y < 4; y++)
+  for (int x = 0; x < 4; x++) {
+    ivec2 c = base + ivec2(x, y);
+    if (c.x < size.x && c.y < size.y) wet = max(wet, texelFetch(uM, c, 0).r);
+  }
+  o = vec4(wet, 0.0, 0.0, 1.0);
+}`;
+
+/** Let everything dry at once: wet pigment settles where it is. */
+export const DRY_ALL_FS = `${HEADER}
+uniform sampler2D uWetA, uWetB, uDryA, uDryB;
+layout(location = 0) out vec4 oWA;
+layout(location = 1) out vec4 oWB;
+layout(location = 2) out vec4 oDA;
+layout(location = 3) out vec4 oDB;
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  oWA = vec4(0.0);
+  oWB = vec4(0.0);
+  oDA = min(texelFetch(uDryA, c, 0) + texelFetch(uWetA, c, 0), vec4(4.0));
+  oDB = min(texelFetch(uDryB, c, 0) + texelFetch(uWetB, c, 0), vec4(4.0));
+}`;
+
+/** Fields from another resolution (switching quality): smooth sampling by sheet position. */
+export const resampleFs = (n: number) => `${HEADER}
+${Array.from({ length: n }, (_, i) => `uniform sampler2D uT${i};\nlayout(location = ${i}) out vec4 o${i};`).join("\n")}
+uniform float uRatio; // source cells per destination cell
+vec4 samp(sampler2D t) {
+  vec2 q = gl_FragCoord.xy * uRatio - 0.5;
+  ivec2 b = ivec2(floor(q));
+  vec2 f = q - floor(q);
+  ivec2 hi = textureSize(t, 0) - 1;
+  vec4 a = texelFetch(t, clamp(b, ivec2(0), hi), 0);
+  vec4 bx = texelFetch(t, clamp(b + ivec2(1, 0), ivec2(0), hi), 0);
+  vec4 by = texelFetch(t, clamp(b + ivec2(0, 1), ivec2(0), hi), 0);
+  vec4 bxy = texelFetch(t, clamp(b + ivec2(1, 1), ivec2(0), hi), 0);
+  return mix(mix(a, bx, f.x), mix(by, bxy, f.x), f.y);
+}
+void main() {
+${Array.from({ length: n }, (_, i) => `  o${i} = samp(uT${i});`).join("\n")}
+}`;
+
+/** Largest pigment amount a snapshot can hold. */
+export const SNAPSHOT_MAX = 4.0;
+
+/**
+ * The sheet's pigment as an ordinary 8-bit picture for late joiners: three
+ * planes stacked vertically, RGB each (pigments 0-2, 3-5, 6-7), square-root
+ * encoded so faint washes keep their detail. Wet paint counts as settled.
+ */
+export const PACK_FS = `${HEADER}
+uniform sampler2D uWetA, uWetB, uDryA, uDryB;
+uniform float uH; // simulation rows per plane
+out vec4 o;
+vec3 enc(vec3 v) { return sqrt(clamp(v / ${SNAPSHOT_MAX.toFixed(1)}, 0.0, 1.0)); }
+void main() {
+  int plane = int(gl_FragCoord.y / uH);
+  ivec2 c = ivec2(int(gl_FragCoord.x), int(gl_FragCoord.y) - plane * int(uH));
+  vec4 a = texelFetch(uDryA, c, 0) + texelFetch(uWetA, c, 0);
+  vec4 b = texelFetch(uDryB, c, 0) + texelFetch(uWetB, c, 0);
+  vec3 v = plane == 0 ? a.xyz : plane == 1 ? vec3(a.w, b.xy) : vec3(b.zw, 0.0);
+  o = vec4(enc(v), 1.0);
+}`;
+
+/** A snapshot picture back into settled pigment, at this device's resolution. */
+export const UNPACK_FS = `${HEADER}
+uniform sampler2D uSnap;  // W x 3H, linear filtering
+uniform vec2 uSnapSize;   // W, H of one plane
+uniform vec2 uSimSize;
+layout(location = 0) out vec4 oDA;
+layout(location = 1) out vec4 oDB;
+vec3 plane(int i, vec2 uv) {
+  float y = clamp(uv.y * uSnapSize.y, 0.5, uSnapSize.y - 0.5) + float(i) * uSnapSize.y;
+  vec3 e = texture(uSnap, vec2(uv.x, y / (uSnapSize.y * 3.0))).rgb;
+  return e * e * ${SNAPSHOT_MAX.toFixed(1)};
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uSimSize;
+  vec3 p0 = plane(0, uv), p1 = plane(1, uv), p2 = plane(2, uv);
+  oDA = vec4(p0, p1.x);
+  oDB = vec4(p1.yz, p2.xy);
+}`;
+
+/** Rounding probe, step 1: store 1 + 0.75 of a 16-bit step. */
+export const ROUND_WRITE_FS = `${HEADER}
+out vec4 o;
+void main() { o = vec4(1.0 + 0.75 / 1024.0); }`;
+
+/** Rounding probe, step 2: did it round up (to nearest) or down (truncate)? */
+export const ROUND_READ_FS = `${HEADER}
+uniform sampler2D uT;
+out vec4 o;
+void main() { o = vec4((texelFetch(uT, ivec2(0), 0).r - 1.0) * 1024.0, 0.0, 0.0, 1.0); }`;
