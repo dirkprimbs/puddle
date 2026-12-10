@@ -20,8 +20,11 @@ import {
   SNAPSHOT_MAX_BYTES,
   type Peer,
   type ServerControl,
+  SHEET_H,
+  SHEET_W,
 } from "../../shared/protocol.ts";
 import { randomName } from "../../shared/words.ts";
+import { randomPrompt } from "../../shared/prompts.ts";
 import { LIMITS, TokenBucket } from "./limits.ts";
 
 export interface Conn {
@@ -37,6 +40,7 @@ interface Client {
   renames: TokenBucket;
   hostTries: TokenBucket;
   snapshots: TokenBucket;
+  waves: TokenBucket;
   isHost: boolean;
   /** this browser can take snapshots of the sheet */
   canKeep: boolean;
@@ -94,6 +98,9 @@ export class Board {
   /** seq at the last clear */
   private clearSeq = 0;
   private lastClear = -Infinity;
+  /** last time of each host action (tilt, dry, prompt) */
+  private lastHostAction = new Map<string, number>();
+  private prompt: { text: string; at: number } | null = null;
 
   readonly slug: string;
   private now: () => number;
@@ -158,6 +165,7 @@ export class Board {
       renames: new TokenBucket(LIMITS.renamesPerMinute / 60, LIMITS.renamesPerMinute, this.now),
       hostTries: new TokenBucket(LIMITS.hostTriesPerMinute / 60, LIMITS.hostTriesPerMinute, this.now),
       snapshots: new TokenBucket(1 / LIMITS.snapshotEverySeconds, 2, this.now),
+      waves: new TokenBucket(LIMITS.wavesPerSecond, LIMITS.wavesPerSecond * 2, this.now),
       isHost: false,
       canKeep,
       order: this.joinOrder++,
@@ -179,6 +187,7 @@ export class Board {
       expiresAt: this.expiresAt(),
       clearSeq: this.clearSeq,
       ...(snap ? { snapshot: snap.seq } : {}),
+      ...(this.prompt && this.now() - this.prompt.at < LIMITS.promptShownMs ? { prompt: this.prompt.text } : {}),
     };
     conn.send(JSON.stringify(welcome));
     if (snap) {
@@ -230,7 +239,7 @@ export class Board {
   receiveText(id: number, text: string): boolean {
     const client = this.clients.get(id);
     if (!client) return false;
-    let msg: { type?: unknown; name?: unknown; secret?: unknown; seq?: unknown };
+    let msg: { type?: unknown; name?: unknown; secret?: unknown; seq?: unknown; x?: unknown; y?: unknown };
     try {
       msg = JSON.parse(text);
     } catch {
@@ -245,6 +254,19 @@ export class Board {
       case "clear":
         if (client.isHost) this.clear();
         return true;
+      case "tilt":
+      case "dry":
+      case "prompt":
+        if (client.isHost) this.hostAction(msg.type);
+        return true;
+      case "wave": {
+        const { x, y } = msg;
+        if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+        if (x < 0 || y < 0 || x > SHEET_W || y > SHEET_H || !client.waves.take(1)) return true;
+        const out = JSON.stringify({ type: "wave", id: client.peer.id, x: Math.round(x), y: Math.round(y) } satisfies ServerControl);
+        this.broadcast(out, client.peer.id);
+        return true;
+      }
       case "snapshot": {
         // Ignored unless it comes from the keeper and makes sense; never a reason to drop anyone.
         const seq = msg.seq;
@@ -289,6 +311,20 @@ export class Board {
       this.electKeeper();
     }
     return true;
+  }
+
+  /** Host only: tilt, dry or a prompt, for everyone (not too often). */
+  private hostAction(kind: "tilt" | "dry" | "prompt"): void {
+    const t = this.now();
+    if (t - (this.lastHostAction.get(kind) ?? -Infinity) < LIMITS.hostActionEveryMs) return;
+    this.lastHostAction.set(kind, t);
+    if (kind === "prompt") {
+      const text = randomPrompt(this.prompt?.text);
+      this.prompt = { text, at: t };
+      this.broadcast(JSON.stringify({ type: "prompt", text } satisfies ServerControl));
+    } else {
+      this.broadcast(JSON.stringify({ type: kind } satisfies ServerControl));
+    }
   }
 
   /** Host only: wipe the sheet for everyone. Late and reconnecting painters catch up via clearSeq. */

@@ -5,6 +5,7 @@
 // sees them as real watercolor.
 
 import { SHEET_H, SHEET_W } from "../../../shared/protocol.ts";
+import { PAPERS, type Paper } from "../../../shared/sheet.ts";
 import { linearToSrgb, PAPER, PIGMENT_COUNT, reflectance } from "./pigments";
 import { SNAPSHOT_MAX } from "./shaders";
 import type { PaintEngine, SheetView, Snapshot, Stamp } from "./types";
@@ -50,7 +51,11 @@ export class SimpleEngine implements PaintEngine {
   private dirty = true;
   private loose = {};
 
-  constructor(readonly canvas: HTMLCanvasElement, seed: number) {
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    seed: number,
+    private readonly sheetPaper: Paper = PAPERS[0],
+  ) {
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("This browser can't draw on a canvas.");
     this.screen = ctx;
@@ -65,7 +70,7 @@ export class SimpleEngine implements PaintEngine {
   private makePaper(seed: number): void {
     // Soft grain: random noise at a few scales, blurred by scaling up.
     const { ctx } = this.paper;
-    const p = PAPER.map((v) => Math.round(linearToSrgb(v) * 255));
+    const p = this.sheetPaper.color.map((v) => Math.round(linearToSrgb(v) * 255));
     ctx.fillStyle = `rgb(${p[0]}, ${p[1]}, ${p[2]})`;
     ctx.fillRect(0, 0, SHEET_W, SHEET_H);
     let s = seed || 1;

@@ -21,6 +21,7 @@ import {
   UNPACK_FS,
 } from "./shaders";
 import type { Dab, PaintEngine, SheetView, Snapshot, Stamp } from "./types";
+import { PAPERS, type Paper } from "../../../shared/sheet.ts";
 
 import { SHEET_H, SHEET_W } from "../../../shared/protocol.ts";
 
@@ -116,6 +117,8 @@ export interface EngineOptions {
   quality?: Quality;
   /** force 16-bit fields even where 32-bit work (testing) */
   half?: boolean;
+  /** the sheet's paper (from its name) */
+  paper?: Paper;
 }
 
 export class Engine implements PaintEngine {
@@ -159,6 +162,9 @@ export class Engine implements PaintEngine {
   private composite: WebGLTexture;
   /** the picture's resolution relative to the sheet */
   private picture = 1;
+  private paper: Paper;
+  /** downhill slope per simulation cell while the sheet is tilted (sheet y down) */
+  private tilt = { x: 0, y: 0 };
   private seed: number;
 
   constructor(
@@ -175,6 +181,7 @@ export class Engine implements PaintEngine {
     this.gl = gl;
     this.precision = f32 ? "32f" : "16f";
     this.seed = seed;
+    this.paper = opts.paper ?? PAPERS[0];
     this.targets = new Targets(gl);
     this.progs = this.makePrograms();
 
@@ -188,7 +195,7 @@ export class Engine implements PaintEngine {
     this.displayPaper = makeTexture(gl, SHEET_W, SHEET_H, "rgba16f");
     this.composite = makeTexture(gl, SHEET_W, SHEET_H, "rgba8", true);
     this.targets.bind([this.displayPaper], SHEET_W, SHEET_H);
-    this.progs.paper.use().f("uSeed", (seed % 9973) / 9973).f("uScale", 1);
+    this.progs.paper.use().f("uSeed", (seed % 9973) / 9973).f("uScale", 1).f("uGrain", this.paper.grain);
     this.drawFull();
 
     if (this.precision === "16f") this.ditherBias = this.truncates() ? 0 : -0.5;
@@ -293,7 +300,7 @@ export class Engine implements PaintEngine {
     this.simPaper = makeTexture(gl, SW, SH, "rgba16f");
     this.edge = makeTexture(gl, SW, SH, "r16f");
     this.targets.bind([this.simPaper], SW, SH);
-    this.progs.paper.use().f("uSeed", (this.seed % 9973) / 9973).f("uScale", scale);
+    this.progs.paper.use().f("uSeed", (this.seed % 9973) / 9973).f("uScale", scale).f("uGrain", this.paper.grain);
     this.drawFull();
     this.tilesX = Math.ceil(SW / TILE);
     this.tilesY = Math.ceil(SH / TILE);
@@ -521,6 +528,7 @@ export class Engine implements PaintEngine {
       .f("uCarry", P.carry)
       .f("uDrift", P.drift)
       .f("uK", this.k)
+      .f("uTilt", this.tilt.x * this.k, -this.tilt.y * this.k)
       .f("uDither", dither)
       .f("uDitherBias", this.ditherBias)
       .f("uSeed", this.seq / 1000);
@@ -581,6 +589,11 @@ export class Engine implements PaintEngine {
       this.gl.drawArrays(this.gl.TRIANGLES, 0, verts);
       for (const f of fields) for (let i = 0; i < todo.length; i++) if (todo[i]) f.diverged[i] = 0;
     }
+  }
+
+  /** Tilt the sheet: a downhill slope (sheet directions, y down), 0 to stop. */
+  setTilt(x: number, y: number): void {
+    this.tilt = { x, y };
   }
 
   /** Catching up on history: let what's wet dry quickly, then settle everything that's left. */
@@ -684,7 +697,8 @@ export class Engine implements PaintEngine {
       .f("uSize", W, H)
       .f("uSimSize", this.SW, this.SH)
       .f("uScale", this.SW / W)
-      .f("uBump", PARAMS.bump * picture);
+      .f("uBump", PARAMS.bump * picture * this.paper.relief)
+      .f("uPaperColor", ...this.paper.color);
     this.gl.drawArrays(this.gl.TRIANGLES, 0, verts);
   }
 

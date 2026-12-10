@@ -278,6 +278,8 @@ export type ServerControl =
        * with it, then gets only the strokes after it.
        */
       snapshot?: number;
+      /** the host's current prompt, if one was given recently */
+      prompt?: string;
     }
   | { type: "join"; peer: Peer }
   | { type: "leave"; id: number }
@@ -289,6 +291,14 @@ export type ServerControl =
   | { type: "clear"; clearSeq: number }
   /** you (don't) keep the sheet's snapshot up to date for late joiners */
   | { type: "keeper"; on: boolean }
+  /** the host lifted the top edge: wet paint runs down for a while */
+  | { type: "tilt" }
+  /** the host's hair dryer: wet paint dries now */
+  | { type: "dry" }
+  /** something to paint, from the host */
+  | { type: "prompt"; text: string }
+  /** a painter waves at a spot on the sheet */
+  | { type: "wave"; id: number; x: number; y: number }
   | { type: "full" }
   | { type: "dried" };
 
@@ -299,6 +309,12 @@ export type ClientControl =
   | { type: "host"; secret: string }
   /** host only: wipe the sheet for everyone */
   | { type: "clear" }
+  /** host only: tilt the sheet, dry it, hand out a prompt */
+  | { type: "tilt" }
+  | { type: "dry" }
+  | { type: "prompt" }
+  /** wave at a spot (sheet pixels) */
+  | { type: "wave"; x: number; y: number }
   /**
    * Keeper only: "my picture of the sheet, taken now, has every stroke up to
    * seq, and all of mine sent so far". The snapshot frame follows.

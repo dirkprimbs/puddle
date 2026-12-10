@@ -30,8 +30,11 @@ export class OutgoingStroke {
     this.size = size;
   }
 
-  add(x: number, y: number, p: number): void {
-    this.points.push({ x, y, p, t: Math.min(65535, Math.round(performance.now() - this.t0)) });
+  /** Record a point; returns it with its time, as the others will receive it. */
+  add(x: number, y: number, p: number): StrokePoint {
+    const pt = { x, y, p, t: Math.min(65535, Math.round(performance.now() - this.t0)) };
+    this.points.push(pt);
+    return pt;
   }
 
   end(): void {

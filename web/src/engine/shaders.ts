@@ -54,6 +54,7 @@ float rnd(float salt) {
 export const PAPER_FS = `${HEADER}
 uniform float uSeed;
 uniform float uScale; // simulation cells per sheet pixel: 1 or 0.5
+uniform float uGrain; // size of the paper's texture: 1 cold-press, more is rougher
 out vec4 o;
 
 float hash(vec2 p) {
@@ -79,6 +80,7 @@ float worley(vec2 p) {
   return sqrt(d);
 }
 float height(vec2 p) {
+  p /= uGrain;
   // Cold-press: rounded bumps, a finer tooth on top, slow cockling underneath.
   float bumps = 1.0 - worley(p / 7.5);
   float tooth = vnoise(p / 1.7) * 0.6 + vnoise(p / 3.3) * 0.4;
@@ -206,16 +208,23 @@ uniform sampler2D uW, uWetA, uWetB, uPaper, uEdge;
 uniform vec2 uSize;
 uniform float uFlow, uGrav, uEvap, uEdgeEvap, uWet, uSpread, uCarry, uDrift;
 uniform float uK; // simulated time per step, in 1/60 s
+uniform vec2 uTilt; // downhill slope per cell while the host tilts the sheet (0 otherwise)
 layout(location = 0) out vec4 oW;
 layout(location = 1) out vec4 oA;
 layout(location = 2) out vec4 oB;
 ${DITHER}
-float flux(float wa, float ha, float wb, float hb) {
+// o: the step from cell a to cell b
+float flux(float wa, float ha, float wb, float hb, vec2 o) {
   if (wa < uWet * 0.5) return 0.0;
-  float d = (wa + uGrav * ha) - (wb + uGrav * hb);
+  float d = (wa + uGrav * ha) - (wb + uGrav * hb) + dot(o, uTilt);
   if (d <= 0.0) return 0.0;
-  float gate = wb > uWet ? 1.0 : smoothstep(uSpread, uSpread * 2.0, wa) * 0.5;
-  return min(uFlow * uK * d * gate, wa * 0.2);
+  // A tilted sheet lets water run out onto dry paper: drips.
+  float spread = uSpread * (1.0 - 0.9 * clamp(length(uTilt) / 0.2, 0.0, 1.0));
+  float gate = wb > uWet ? 1.0 : smoothstep(spread, spread * 2.0, wa) * 0.5;
+  // Downhill on a tilted sheet a cell may pass on more of its water, so paint
+  // runs at a visible pace (the four outflows still stay below what it holds).
+  float cap = 0.2 + 0.3 * clamp(dot(o, uTilt) / 0.3, 0.0, 1.0);
+  return min(uFlow * uK * d * gate, wa * cap);
 }
 
 void main() {
@@ -237,8 +246,8 @@ void main() {
     float wn = texelFetch(uW, q, 0).r;
     float hn = texelFetch(uPaper, q, 0).r;
     if (wn > uWet) wetN += 1.0;
-    float fo = flux(w0, h0, wn, hn);
-    float fi = flux(wn, hn, w0, h0);
+    float fo = flux(w0, h0, wn, hn, vec2(offs[k]));
+    float fi = flux(wn, hn, w0, h0, -vec2(offs[k]));
     w += fi - fo;
     vec4 An = texelFetch(uWetA, q, 0);
     vec4 Bn = texelFetch(uWetB, q, 0);
@@ -324,6 +333,7 @@ uniform vec2 uSize;    // sheet pixels
 uniform vec2 uSimSize; // simulation cells
 uniform float uScale;  // simulation cells per sheet pixel
 uniform float uBump;
+uniform vec3 uPaperColor;
 out vec4 o;
 
 // A simulation field at this sheet pixel: the cell itself at full
@@ -364,7 +374,7 @@ void main() {
   vec3 n = normalize(vec3(-hx * uBump, -hy * uBump, 1.0));
   vec3 L = normalize(vec3(-0.45, 0.55, 0.7));
   float lit = dot(n, L);
-  vec3 Rg = PAPER * mix(0.86, 1.05, lit);
+  vec3 Rg = uPaperColor * mix(0.86, 1.05, lit);
 
   float w = field(uW, c).r;
   vec4 a = field(uDryA, c) + field(uWetA, c) * 1.1;

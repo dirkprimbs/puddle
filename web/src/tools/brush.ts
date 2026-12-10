@@ -37,11 +37,32 @@ export const TOOLS: Record<Tool, ToolSpec> = {
 /** Spacing between dabs as a fraction of the radius. */
 const SPACING = 0.2;
 
+/**
+ * A flick with the wash brush throws droplets. Speed in sheet pixels per
+ * millisecond, measured over at least SPLAT_WINDOW ms of the stroke.
+ */
+const SPLAT_SPEED = 2.2;
+const SPLAT_WINDOW = 24;
+const SPLAT_MAX = 40;
+
 export interface Point {
   x: number;
   y: number;
   /** 0..1; mice report 0.5 while pressed */
   p: number;
+  /** ms since the stroke began (as sent over the network); needed for splatter */
+  t?: number;
+}
+
+/** Small deterministic random numbers, so every browser throws the same droplets. */
+function rng(seed: number): () => number {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s ^= s << 13;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    return (s >>> 0) / 4294967296;
+  };
 }
 
 export class Stroke {
@@ -49,6 +70,9 @@ export class Stroke {
   private lastDab: { x: number; y: number } | null = null;
   private carry = 0; // distance travelled since the last dab
   private travelled = 0;
+  /** recent points with times, for the stroke's speed */
+  private recent: { x: number; y: number; t: number }[] = [];
+  private splats = 0;
 
   constructor(
     readonly tool: Tool,
@@ -102,7 +126,39 @@ export class Stroke {
       this.lastDab = { x: q.x, y: q.y };
     }
     this.last = pt;
+    this.splatter(pt, dabs);
     return dabs;
+  }
+
+  /** Fast flicks of the wash brush throw droplets ahead of the brush. */
+  private splatter(pt: Point, dabs: Dab[]): void {
+    if (this.tool !== "wash" || pt.t === undefined) return;
+    this.recent.push({ x: pt.x, y: pt.y, t: pt.t });
+    if (this.recent.length > 24) this.recent.shift();
+    if (this.splats >= SPLAT_MAX) return;
+    let from: { x: number; y: number; t: number } | undefined;
+    for (let i = this.recent.length - 1; i >= 0; i--) {
+      if (pt.t - this.recent[i].t >= SPLAT_WINDOW) {
+        from = this.recent[i];
+        break;
+      }
+    }
+    if (!from) return;
+    const vx = (pt.x - from.x) / (pt.t - from.t), vy = (pt.y - from.y) / (pt.t - from.t);
+    const speed = Math.hypot(vx, vy);
+    if (speed < SPLAT_SPEED) return;
+    const ux = vx / speed, uy = vy / speed;
+    const r = this.radius(pt.p);
+    const rand = rng(Math.round(pt.x) * 73856093 ^ Math.round(pt.y) * 19349663 ^ pt.t * 83492791);
+    const n = Math.min(SPLAT_MAX - this.splats, 1 + Math.floor((speed - SPLAT_SPEED) * 1.5 * rand()));
+    for (let i = 0; i < n; i++) {
+      // Droplets fly off to either side of the brush's path, a little ahead, so the stroke doesn't paint over them.
+      const ahead = r * (0.3 + rand() * 2.4);
+      const side = r * (1.15 + rand() * 1.8) * (rand() < 0.5 ? -1 : 1);
+      const x = pt.x + ux * ahead - uy * side, y = pt.y + uy * ahead + ux * side;
+      dabs.push({ x, y, r: Math.max(2, r * (0.1 + rand() * 0.22)), s: 1, dx: 0, dy: 0 });
+    }
+    this.splats += n;
   }
 
   private dab(q: Point, dx: number, dy: number): Dab {

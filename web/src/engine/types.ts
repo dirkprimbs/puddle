@@ -53,7 +53,10 @@ export interface PaintEngine {
   /** true while something is wet and step() has work to do */
   readonly busy: boolean;
   stamp(st: Stamp): void;
-  step(): void;
+  /** One step; boost > 1 dries faster (the host's hair dryer). */
+  step(boost?: number): void;
+  /** Tilt the sheet: wet paint runs downhill (sheet directions, y down). Engines may ignore it. */
+  setTilt?(x: number, y: number): void;
   /** Let wet paint dry quickly (catching up on history), then settle everything. */
   fastDry(): void;
   render(view: SheetView, dpr: number): void;

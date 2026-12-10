@@ -9,7 +9,7 @@
   </head>
   <body>
     <main id="landing" hidden>
-      <h1>Puddle</h1>
+      <h1><img id="logo" src="/logo.webp" width="640" height="542" alt="Puddle" /></h1>
       <p class="lede">A watercolor sheet everyone with the link can paint on.<br />No eraser. Paint dries. The sheet dries up after a while.</p>
       <button id="new-sheet" type="button" class="primary">New sheet</button>
       <form id="own-name">
@@ -38,6 +38,8 @@
           <a id="info-link" target="_blank" rel="noopener"></a>
           <button id="info-copy" type="button">Copy link</button>
         </p>
+        <p class="info-hint" id="info-sheet"></p>
+        <p class="info-hint">Right-click, or tap with two fingers, to wave at the others.</p>
         <p class="info-by">Made by <a href="https://primbs.ca/">Dirk Primbs</a> · <a href="https://apps.primbs.ca/">More apps</a></p>
       </div>
       <div id="topbar">
@@ -61,13 +63,21 @@
           <button id="save" type="button" title="Save the painting as a PNG">Save</button>
         </div>
         <div class="group" id="host-tools" hidden>
-          <button id="clear" type="button" title="Host only: wipe the sheet for everyone">Clear</button>
+          <button id="host-btn" type="button" aria-expanded="false" aria-controls="host-menu" title="Only you have these: you opened this sheet first">Host</button>
         </div>
       </nav>
+      <div id="host-menu" role="menu" aria-label="Host tools" hidden>
+        <button id="prompt-btn" type="button" role="menuitem">Give everyone a prompt</button>
+        <button id="tilt-btn" type="button" role="menuitem">Tilt the sheet: wet paint runs</button>
+        <button id="dry-btn" type="button" role="menuitem">Hair dryer: dry it all now</button>
+        <button id="clear" type="button" role="menuitem">Clear the sheet</button>
+      </div>
       <div id="toast" role="status" hidden></div>
+      <button id="prompt" type="button" title="Click to hide" hidden><small>Paint something:</small> <span id="prompt-text"></span></button>
       <div id="notice" hidden>
         <p id="notice-text"></p>
         <p class="actions">
+          <button id="notice-replay" type="button" hidden>Watch it again</button>
           <button id="notice-save" type="button">Save the painting</button>
           <a id="notice-new" href="../">Start a new sheet</a>
         </p>

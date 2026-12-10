@@ -30,6 +30,12 @@ export const LIMITS = {
   snapshotEverySeconds: 10,
   /** snapshot pictures kept in memory across all boards */
   snapshotTotalBytes: env("PUDDLE_SNAPSHOT_TOTAL_BYTES", 160 * 1024 * 1024),
+  /** least time between two of the same host action (tilt, dry, prompt) */
+  hostActionEveryMs: 2500,
+  /** a prompt is shown to newcomers for this long after the host gave it */
+  promptShownMs: 10 * 60 * 1000,
+  /** waves per second per painter */
+  wavesPerSecond: 2,
   /** least time between two clears */
   clearEveryMs: 3000,
   /** stroke history kept per board before it stops accepting strokes */

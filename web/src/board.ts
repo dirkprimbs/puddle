@@ -2,6 +2,7 @@
 
 import {
   cleanName,
+  decodeStroke,
   encodeCursor,
   encodeSnapshot,
   filterNameInput,
@@ -12,6 +13,7 @@ import {
   type SnapshotFrame,
   type StampedChunk,
 } from "../../shared/protocol.ts";
+import { paletteFor, paperFor } from "../../shared/sheet.ts";
 import { Engine, PARAMS, QUALITIES, SHEET_H, SHEET_W, type Quality } from "./engine/engine";
 import { SimpleEngine } from "./engine/simple";
 import type { PaintEngine } from "./engine/types";
@@ -54,6 +56,20 @@ const CURSOR_EVERY_MS = 66;
 /** A finger waits this long (or until it moves) before painting, so a two-finger pinch leaves no dab. */
 const TOUCH_HOLD_MS = 90;
 const TOUCH_SLOP_PX = 10;
+/** Two fingers that land and lift within this long, barely moving, wave at the others. */
+const WAVE_TAP_MS = 300;
+/** The host's tilt: how long the sheet stays tilted, and how steep. */
+const TILT_MS = 4000;
+const TILT_STRENGTH = 0.6;
+/** The host's hair dryer: this long at this many times the drying speed, then everything settles. */
+const DRYER_MS = 1500;
+const DRYER_BOOST = 12;
+/** A prompt stays on screen this long unless dismissed. */
+const PROMPT_SHOW_MS = 45_000;
+/** The time-lapse when a sheet dries up takes about this long. */
+const TIMELAPSE_MS = 12_000;
+/** The time-lapse keeps at most this many stroke points (older ones are dropped with their base picture). */
+const TIMELAPSE_MAX_POINTS = 300_000;
 
 export function startBoard(slug: string): void {
   document.getElementById("board")!.hidden = false;
@@ -66,9 +82,12 @@ export function startBoard(slug: string): void {
   const paintersEl = document.getElementById("painters") as HTMLUListElement;
   const tray = document.getElementById("tray") as HTMLElement;
 
+  // A sheet's name picks its paper and the five colours on its tray, the same for everyone.
+  const paper = paperFor(slug);
+  const palette = paletteFor(slug);
   const state = {
     tool: "wash" as Tool,
-    pigment: 6,
+    pigment: palette.pigments.includes(6) ? 6 : palette.pigments[0],
     /** each tool keeps its own size */
     sizes: { wash: 1, water: 1, pencil: 1 } as Record<Tool, Size>,
   };
@@ -86,7 +105,7 @@ export function startBoard(slug: string): void {
     if (params.has("simple") || sessionStorage.getItem("puddle-simple") === "1") throw new Error("simple mode requested");
     const asked = params.get("quality") ?? localStorage.getItem(QUALITY_KEY);
     const quality = asked !== null && QUALITIES[Number(asked)] ? (Number(asked) as Quality) : undefined;
-    gl = new Engine(canvas, seed, { quality, half: params.get("gl") === "half" });
+    gl = new Engine(canvas, seed, { quality, half: params.get("gl") === "half", paper });
     engine = gl;
     if (quality === undefined) {
       // First visit on this device: measure, and start at a quality it can carry.
@@ -103,7 +122,7 @@ export function startBoard(slug: string): void {
     canvas = fresh;
     gl = null;
     try {
-      engine = new SimpleEngine(canvas, seed);
+      engine = new SimpleEngine(canvas, seed, paper);
     } catch (e2) {
       document.getElementById("board")!.hidden = true;
       document.getElementById("error-why")!.textContent = `${simpleBecause} ${(e2 as Error).message}`;
@@ -126,6 +145,7 @@ export function startBoard(slug: string): void {
   // ---- layout: the sheet fits the window above the tray; two fingers zoom and turn it ----
 
   setupInfo(`${location.origin}${location.pathname}`);
+  document.getElementById("info-sheet")!.textContent = `This sheet: ${paper.name} paper, ${palette.name} colours.`;
 
   const fitBtn = document.getElementById("fit") as HTMLButtonElement;
   let dpr = 1;
@@ -193,8 +213,8 @@ export function startBoard(slug: string): void {
   });
 
   const swatchesEl = document.getElementById("swatches")!;
-  PIGMENTS.forEach((p, i) => {
-    const b = radioButton(swatchesEl, "swatch", p.name, i === state.pigment, () => {
+  palette.pigments.forEach((i) => {
+    const b = radioButton(swatchesEl, "swatch", PIGMENTS[i].name, i === state.pigment, () => {
       state.pigment = i;
       // The water brush carries no colour: picking one means "paint with it".
       if (state.tool === "water") toolButtons.wash.click();
@@ -224,8 +244,10 @@ export function startBoard(slug: string): void {
     updateCursorSize();
   }
 
+  /** the finished painting, kept while the time-lapse replays it */
+  let finalPng: Blob | null = null;
   async function savePng(): Promise<void> {
-    const blob = await engine.toPng();
+    const blob = finalPng ?? (await engine.toPng());
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `puddle-${slug}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.png`;
@@ -339,9 +361,11 @@ export function startBoard(slug: string): void {
     }
   }
 
-  function showNotice(text: string): void {
+  function showNotice(text: string, card = false): void {
     document.getElementById("notice-text")!.textContent = text;
-    document.getElementById("notice")!.hidden = false;
+    const el = document.getElementById("notice")!;
+    el.classList.toggle("card", card);
+    el.hidden = false;
   }
 
   // ---- host: whoever opened the sheet first; that window keeps the key ----
@@ -369,18 +393,19 @@ export function startBoard(slug: string): void {
   clearBtn.addEventListener("click", () => {
     if (!clearBtn.classList.contains("armed")) {
       clearBtn.classList.add("armed");
-      clearBtn.textContent = "Clear for everyone?";
+      clearBtn.textContent = "Really clear it for everyone?";
       clearTimeout(disarm);
       disarm = window.setTimeout(() => {
         clearBtn.classList.remove("armed");
-        clearBtn.textContent = "Clear";
+        clearBtn.textContent = "Clear the sheet";
       }, 3000);
       return;
     }
     clearTimeout(disarm);
     clearBtn.classList.remove("armed");
-    clearBtn.textContent = "Clear";
+    clearBtn.textContent = "Clear the sheet";
     socket.sendControl({ type: "clear" });
+    toggleHostMenu(false);
   });
 
   function clearSheet(seq: number): void {
@@ -388,6 +413,7 @@ export function startBoard(slug: string): void {
     engine.clear();
     remote.reset();
     history = history.filter((c) => c.seq > seq);
+    recording = emptyRecording();
   }
 
   let toastTimer = 0;
@@ -397,6 +423,200 @@ export function startBoard(slug: string): void {
     el.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => (el.hidden = true), 3500);
+  }
+
+  // ---- host: a prompt, tilting the sheet, the hair dryer ----
+
+  const hostBtn = document.getElementById("host-btn") as HTMLButtonElement;
+  const hostMenu = document.getElementById("host-menu")!;
+  function toggleHostMenu(open = hostMenu.hidden): void {
+    hostMenu.hidden = !open;
+    hostBtn.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    // Above the tray, its right edge under the Host button's.
+    const r = hostBtn.getBoundingClientRect();
+    hostMenu.style.bottom = `${window.innerHeight - tray.getBoundingClientRect().top + 8}px`;
+    hostMenu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  }
+  hostBtn.addEventListener("click", () => toggleHostMenu());
+  document.addEventListener("pointerdown", (e) => {
+    if (!hostMenu.hidden && !hostMenu.contains(e.target as Node) && !hostBtn.contains(e.target as Node)) toggleHostMenu(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !hostMenu.hidden) toggleHostMenu(false);
+  });
+  for (const [id, type] of [
+    ["prompt-btn", "prompt"],
+    ["tilt-btn", "tilt"],
+    ["dry-btn", "dry"],
+  ] as const) {
+    document.getElementById(id)!.addEventListener("click", () => {
+      socket.sendControl({ type });
+      toggleHostMenu(false);
+    });
+  }
+
+  const promptEl = document.getElementById("prompt")!;
+  let promptTimer = 0;
+  let promptShown = "";
+  function showPrompt(text: string): void {
+    promptShown = text;
+    document.getElementById("prompt-text")!.textContent = text;
+    promptEl.hidden = false;
+    clearTimeout(promptTimer);
+    promptTimer = window.setTimeout(() => (promptEl.hidden = true), PROMPT_SHOW_MS);
+  }
+  promptEl.addEventListener("click", () => (promptEl.hidden = true));
+
+  /** Wet paint runs towards the bottom of the sheet until then (performance.now()). */
+  let tiltUntil = 0;
+  let tiltStrength = TILT_STRENGTH;
+  let tilted = false;
+  function applyTilt(now: number): void {
+    if (!engine.setTilt) return;
+    if (now < tiltUntil) {
+      // Tip the sheet over a moment, hold it, and lay it flat again.
+      const u = 1 - (tiltUntil - now) / TILT_MS;
+      engine.setTilt(0, tiltStrength * Math.min(1, 1.6 * Math.sin(Math.PI * u)));
+      tilted = true;
+    } else if (tilted) {
+      engine.setTilt(0, 0);
+      tilted = false;
+    }
+  }
+  /** The hair dryer runs until then. */
+  let dryerUntil = 0;
+
+  // ---- waving: right-click, or a two-finger tap ----
+
+  let lastWave = 0;
+  function wave(cx: number, cy: number): void {
+    const pt = toSheet(cx, cy);
+    if (pt.x < 0 || pt.y < 0 || pt.x > SHEET_W || pt.y > SHEET_H || status !== "open") return;
+    const now = performance.now();
+    if (now - lastWave < 600) return;
+    lastWave = now;
+    socket.sendControl({ type: "wave", x: Math.round(pt.x), y: Math.round(pt.y) });
+    showWave(myId, pt.x, pt.y);
+  }
+
+  function showWave(id: number, x: number, y: number): void {
+    const s = toScreen(x, y);
+    const el = document.createElement("div");
+    el.className = "wave";
+    el.style.left = `${s.x}px`;
+    el.style.top = `${s.y}px`;
+    el.style.setProperty("--c", peerColor(id));
+    const name = peers.get(id)?.peer.name;
+    if (name) {
+      const label = document.createElement("span");
+      label.textContent = `${name} waves`; // plain text, never HTML
+      el.append(label);
+    }
+    cursorsEl.appendChild(el);
+    setTimeout(() => el.remove(), 2200);
+  }
+
+  // ---- when the sheet dries up: a time-lapse of how the painting came together ----
+
+  /** What the time-lapse replays: the picture it starts from, then every stroke since. */
+  type Recording = {
+    base: SnapshotFrame | null;
+    chunks: StampedChunk[];
+    points: number;
+    /** the host tilting the sheet or drying it, by board time */
+    events: { time: number; type: "tilt" | "dry" }[];
+  };
+  const emptyRecording = (base: SnapshotFrame | null = null): Recording => ({ base, chunks: [], points: 0, events: [] });
+  let recording = emptyRecording();
+  const boardNow = () => boardTimeAtWelcome + (performance.now() - welcomedAt);
+  function record(c: StampedChunk): void {
+    if (recording.points > TIMELAPSE_MAX_POINTS) return; // too long a story: no time-lapse
+    recording.chunks.push(c);
+    recording.points += c.points.length;
+  }
+  /** Our own strokes, as the others received them. */
+  function recordOwn(msg: Uint8Array): void {
+    const c = decodeStroke(msg);
+    if (c) record({ ...c, seq: 0, clientId: myId, time: boardNow() });
+  }
+
+  let dried = false;
+  let lapse: {
+    /** strokes, and the host's tilts and hair dryer, in order */
+    chunks: (StampedChunk | { time: number; type: "tilt" | "dry" })[];
+    /** when each chunk plays, ms into the time-lapse before speeding up */
+    at: number[];
+    /** the paint dries at once before this chunk */
+    dryFirst: boolean[];
+    i: number;
+    start: number;
+    /** the last frame's time; the time-lapse clock stands still while the sheet is tilted */
+    last: number;
+    rate: number;
+    strokes: RemoteStrokes;
+  } | null = null;
+  const replayBtn = document.getElementById("notice-replay") as HTMLButtonElement;
+  replayBtn.addEventListener("click", () => startTimelapse());
+
+  async function onDried(): Promise<void> {
+    if (dried) return;
+    dried = true;
+    tray.style.visibility = "hidden"; // nothing left to paint with
+    for (const id of [...strokes.keys()]) endStroke(id);
+    promptEl.hidden = true;
+    finalPng = await engine.toPng().catch(() => null);
+    if (recording.points > TIMELAPSE_MAX_POINTS || !recording.chunks.length || catchingUp()) {
+      showNotice("This sheet has dried up.", true);
+      return;
+    }
+    await startTimelapse();
+  }
+
+  async function startTimelapse(): Promise<void> {
+    if (lapse) return;
+    replayBtn.hidden = true;
+    showNotice("This sheet has dried up. Here is how the painting came together…", true);
+    const chunks = [...recording.chunks, ...recording.events].sort((a, b) => a.time - b.time);
+    const at: number[] = [];
+    const dryFirst: boolean[] = [];
+    let t = 0;
+    chunks.forEach((c, i) => {
+      const gap = i ? c.time - chunks[i - 1].time : 0;
+      // Long pauses shrink to a beat; the paint dries over them as it did.
+      t += Math.min(gap, 1200);
+      at.push(t);
+      dryFirst.push(gap > REPLAY_REAL_GAP_S * 1000);
+    });
+    engine.clear();
+    remote.reset();
+    if (recording.base) await engine.loadSnapshot(recording.base).catch(() => {});
+    lapse = { chunks, at, dryFirst, i: 0, start: performance.now(), last: performance.now(), rate: Math.max(1, t / TIMELAPSE_MS), strokes: new RemoteStrokes(engine) };
+  }
+
+  function playTimelapse(now: number): void {
+    if (!lapse) return;
+    // A tilt plays out in full, as it did, before the story moves on.
+    if (now < tiltUntil) lapse.start += now - lapse.last;
+    lapse.last = now;
+    const t = (now - lapse.start) * lapse.rate;
+    const t0 = performance.now();
+    while (lapse.i < lapse.chunks.length && lapse.at[lapse.i] <= t && performance.now() - t0 < REPLAY_BUDGET_MS) {
+      if (lapse.dryFirst[lapse.i]) engine.fastDry();
+      const c = lapse.chunks[lapse.i++];
+      if (!("type" in c)) lapse.strokes.replay(c);
+      else if (c.type === "dry") dryerUntil = now + DRYER_MS / Math.min(lapse.rate, 3);
+      else {
+        tiltStrength = TILT_STRENGTH;
+        tiltUntil = now + TILT_MS;
+      }
+    }
+    // Done once everything has played and the last tilt or hair dryer is over.
+    if (lapse.i < lapse.chunks.length || now < tiltUntil || now < dryerUntil) return;
+    lapse = null;
+    engine.fastDry();
+    document.getElementById("notice-text")!.textContent = "This sheet has dried up.";
+    replayBtn.hidden = false;
   }
 
   // ---- your own name: chosen once, remembered for every sheet ----
@@ -458,6 +678,7 @@ export function startBoard(slug: string): void {
           showMe(msg.you.name);
           isHost = false;
           hostTools.hidden = true;
+          toggleHostMenu(false);
           socket.sendControl({ type: "host", secret: hostSecret() });
           if (msg.clearSeq > knownClearSeq) clearSheet(msg.clearSeq);
           if (msg.snapshot !== undefined) {
@@ -473,6 +694,7 @@ export function startBoard(slug: string): void {
           if (live && msg.snapshot === undefined) replayClock = Infinity;
           boardTimeAtWelcome = msg.boardTime;
           welcomedAt = performance.now();
+          if (msg.prompt && msg.prompt !== promptShown) showPrompt(msg.prompt);
           expiresAt = msg.expiresAt;
           break;
         case "join":
@@ -514,17 +736,37 @@ export function startBoard(slug: string): void {
           showNotice("This sheet already has as many painters as it can take.");
           break;
         case "dried":
-          showNotice("This sheet has dried up.");
+          onDried();
+          break;
+        case "prompt":
+          showPrompt(msg.text);
+          break;
+        case "tilt":
+          tiltUntil = performance.now() + TILT_MS;
+          tiltStrength = TILT_STRENGTH;
+          recording.events.push({ time: boardNow(), type: "tilt" });
+          toast(isHost ? "Tilting the sheet: wet paint runs down." : "The host tilted the sheet: wet paint runs down.");
+          break;
+        case "dry":
+          dryerUntil = performance.now() + DRYER_MS;
+          recording.events.push({ time: boardNow(), type: "dry" });
+          toast(isHost ? "Hair dryer on." : "The host is drying the sheet.");
+          break;
+        case "wave":
+          showWave(msg.id, msg.x, msg.y);
           break;
       }
       showStatus();
     },
     stroke(c) {
       sheetChanged = true;
+      record(c);
       if (c.seq <= historyUntil) history.push(c);
       else remote.receive(c, performance.now());
     },
     snapshot(s: SnapshotFrame) {
+      // The time-lapse starts from this picture.
+      recording = emptyRecording(s);
       engine
         .loadSnapshot(s)
         .catch((e) => console.warn("Puddle: snapshot unreadable, painting from the strokes we have", e))
@@ -543,7 +785,7 @@ export function startBoard(slug: string): void {
     },
     status(s, detail) {
       status = s;
-      if (s === "closed" && detail === "dried") showNotice("This sheet has dried up.");
+      if (s === "closed" && detail === "dried") onDried();
       showStatus();
     },
   });
@@ -618,8 +860,7 @@ export function startBoard(slug: string): void {
 
   function feed(s: Live, pts: SheetPt[]): void {
     for (const pt of pts) {
-      s.out.add(pt.x, pt.y, pt.p);
-      const dabs = s.stroke.add(pt);
+      const dabs = s.stroke.add(s.out.add(pt.x, pt.y, pt.p));
       if (dabs.length) engine.stamp(s.stroke.stampFor(dabs));
     }
   }
@@ -646,7 +887,7 @@ export function startBoard(slug: string): void {
   const touches = new Map<number, Pt>();
   /** a finger that just landed: it paints once it moves or stays, unless a second finger joins first */
   let pendingTouch: { id: number; start: Pt; at: number; pts: SheetPt[] } | null = null;
-  let gesture: { a: number; b: number; a0: Pt; b0: Pt; start: View } | null = null;
+  let gesture: { a: number; b: number; a0: Pt; b0: Pt; start: View; at: number } | null = null;
   /** after a pinch, the finger left on the screen doesn't paint until all fingers are up */
   let gestureLock = false;
 
@@ -661,12 +902,14 @@ export function startBoard(slug: string): void {
     // A stroke the first finger already started ends here.
     for (const id of touches.keys()) endStroke(id);
     const [a, b] = [...touches.keys()];
-    gesture = { a, b, a0: { ...touches.get(a)! }, b0: { ...touches.get(b)! }, start: view };
+    gesture = { a, b, a0: { ...touches.get(a)! }, b0: { ...touches.get(b)! }, start: view, at: performance.now() };
   }
 
   canvas.addEventListener("pointerdown", (e) => {
     // Until the painting has arrived, a stroke would be painted over by it.
-    if (catchingUp()) return;
+    if (catchingUp() || dried) return;
+    // Only the main button paints; the right one waves (contextmenu).
+    if (e.button > 0) return;
     if (e.pointerType === "touch") {
       canvas.setPointerCapture(e.pointerId);
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -726,6 +969,14 @@ export function startBoard(slug: string): void {
           pendingTouch = null;
         }
         if (gesture && (e.pointerId === gesture.a || e.pointerId === gesture.b)) {
+          // A quick two-finger tap that barely moved waves at the others.
+          const a1 = touches.get(gesture.a) ?? { x: e.clientX, y: e.clientY };
+          const b1 = touches.get(gesture.b) ?? { x: e.clientX, y: e.clientY };
+          const moved = Math.max(Math.hypot(a1.x - gesture.a0.x, a1.y - gesture.a0.y), Math.hypot(b1.x - gesture.b0.x, b1.y - gesture.b0.y));
+          if (type === "pointerup" && performance.now() - gesture.at < WAVE_TAP_MS && moved < TOUCH_SLOP_PX * 2) {
+            setView(gesture.start);
+            wave((gesture.a0.x + gesture.b0.x) / 2, (gesture.a0.y + gesture.b0.y) / 2);
+          }
           gesture = null;
           gestureLock = true;
         }
@@ -739,6 +990,12 @@ export function startBoard(slug: string): void {
   for (const type of ["gesturestart", "gesturechange"]) document.addEventListener(type, (e) => e.preventDefault());
 
   canvas.addEventListener("pointerleave", () => (cursorEl.style.opacity = "0"));
+
+  // Right-click waves at the others.
+  canvas.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    wave(e.clientX, e.clientY);
+  });
 
   // Mouse wheel (or trackpad scroll/pinch) over the sheet changes the brush size smoothly.
   canvas.addEventListener(
@@ -814,6 +1071,7 @@ export function startBoard(slug: string): void {
     for (let i = outgoing.length - 1; i >= 0; i--) {
       const msgs = outgoing[i].flush(now);
       if (msgs.length) sheetChanged = true;
+      for (const msg of msgs) recordOwn(msg);
       for (const msg of msgs) socket.send(msg);
       if (outgoing[i].done) outgoing.splice(i, 1);
     }
@@ -822,12 +1080,21 @@ export function startBoard(slug: string): void {
     // Live strokes wait until the history under them is painted.
     if (!catchingUp()) remote.tick(now);
 
+    playTimelapse(now);
+    applyTilt(now);
+    // The hair dryer, or the time-lapse's fast clock, dry the paint faster.
+    const boost = now < dryerUntil ? DRYER_BOOST : lapse ? Math.min(8, lapse.rate) : 1;
+    if (dryerUntil && now >= dryerUntil) {
+      dryerUntil = 0;
+      engine.fastDry();
+    }
+
     let n = 0;
     if (engine.busy) {
       acc += dt;
       const stepS = engine.stepSeconds;
       while (acc >= stepS && n < 3) {
-        engine.step();
+        engine.step(boost);
         acc -= stepS;
         n++;
       }
@@ -895,6 +1162,11 @@ export function startBoard(slug: string): void {
       for (let i = 0; i < n; i++) engine.step();
     },
     clear: () => engine.clear(),
+    /** Tilt this sheet only, for tuning: puddle.tilt(0.02). */
+    tilt(strength = TILT_STRENGTH) {
+      tiltStrength = strength;
+      tiltUntil = performance.now() + TILT_MS;
+    },
     info: () => ({ ...engine.info(), catchingUp: catchingUp(), keeper: isKeeper, simpleBecause }),
     setQuality: (q: Quality) => gl?.setQuality(q),
     /** Send a snapshot now if this browser is the keeper (tests). */

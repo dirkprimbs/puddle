@@ -213,6 +213,13 @@ button {
   letter-spacing: -0.02em;
   margin: 0;
   color: #4b5fa8;
+  line-height: 0;
+}
+
+/* The logo's paper is white-balanced to white; multiplied onto the desk it disappears. */
+#logo {
+  width: min(320px, 70vw);
+  height: auto;
 }
 
 .lede {
@@ -479,6 +486,34 @@ button {
   display: none;
 }
 
+/* The sheet dried up: a card at the bottom, so the painting (and its time-lapse) stays in view. */
+#notice.card {
+  inset: auto 12px 12px;
+  margin: 0 auto;
+  max-width: 560px;
+  padding: 16px 20px;
+  border-radius: 18px;
+  background: rgba(250, 246, 238, 0.95);
+  box-shadow: 0 6px 24px rgba(59, 53, 48, 0.18);
+  font-size: 17px;
+  gap: 10px;
+}
+
+#notice.card p {
+  margin: 0;
+}
+
+#notice.card .actions {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+#notice-replay {
+  background: transparent !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--line);
+}
+
 #notice .actions {
   display: flex;
   gap: 16px;
@@ -503,19 +538,54 @@ button {
   display: none;
 }
 
-#clear {
+#host-btn {
   padding: 10px 14px;
   border-radius: 999px;
   font-size: 15px;
-  color: #a0472f;
   white-space: nowrap;
 }
 
-#clear:hover {
+#host-btn:hover,
+#host-btn[aria-expanded="true"] {
+  background: rgba(59, 53, 48, 0.08);
+}
+
+#host-menu {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  background: var(--tray);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 6px 24px rgba(59, 53, 48, 0.16);
+}
+
+#host-menu[hidden] {
+  display: none;
+}
+
+#host-menu button {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 15px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+#host-menu button:hover {
+  background: rgba(59, 53, 48, 0.06);
+}
+
+#host-menu #clear {
+  color: #a0472f;
+}
+
+#host-menu #clear:hover {
   background: rgba(160, 71, 47, 0.08);
 }
 
-#clear.armed {
+#host-menu #clear.armed {
   background: #a0472f;
   color: #faf6ee;
 }
@@ -535,6 +605,110 @@ button {
 
 #toast[hidden] {
   display: none;
+}
+
+/* ---- the host's prompt ---- */
+
+#prompt {
+  position: fixed;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100vw - 24px));
+  padding: 10px 20px;
+  border-radius: 18px;
+  background: rgba(250, 246, 238, 0.94);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 18px rgba(59, 53, 48, 0.14);
+  font-size: 18px;
+  font-style: italic;
+  color: var(--ink);
+  animation: prompt-in 0.5s ease-out;
+}
+
+#prompt small {
+  font-style: normal;
+  font-size: 13px;
+  opacity: 0.65;
+  margin-right: 4px;
+}
+
+#prompt[hidden] {
+  display: none;
+}
+
+@keyframes prompt-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+}
+
+#prompt:not([hidden]) ~ #toast,
+#toast:has(~ #prompt:not([hidden])) {
+  top: auto;
+  bottom: 96px;
+}
+
+/* ---- waves ---- */
+
+.wave {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.wave::before,
+.wave::after {
+  content: "";
+  position: absolute;
+  left: -40px;
+  top: -40px;
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  border: 3px solid var(--c);
+  animation: wave-ring 1.4s ease-out forwards;
+}
+
+.wave::after {
+  animation-delay: 0.35s;
+  opacity: 0;
+}
+
+.wave span {
+  position: absolute;
+  left: 0;
+  top: 46px;
+  transform: translateX(-50%);
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(250, 246, 238, 0.9);
+  color: var(--ink);
+  white-space: nowrap;
+  animation: wave-label 2.2s ease-out forwards;
+}
+
+@keyframes wave-ring {
+  0% {
+    transform: scale(0.15);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
+
+@keyframes wave-label {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 /* ---- (i): link, QR code, where Puddle comes from ---- */
@@ -636,6 +810,12 @@ button {
   font-size: 12.5px;
   color: inherit;
   cursor: pointer;
+}
+
+#info .info-hint {
+  margin: 6px 0 0;
+  font-size: 13px;
+  opacity: 0.75;
 }
 
 #info .info-by {
