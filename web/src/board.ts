@@ -772,6 +772,7 @@ export function startBoard(slug: string): void {
 
   let acc = 0;
   let prev = performance.now();
+  let shownOnce = false;
   let lastStatus = 0;
 
   // ---- quality: a device that can't keep up with wet paint steps down, and remembers ----
@@ -837,7 +838,12 @@ export function startBoard(slug: string): void {
     watchSpeed(now, n > 0 && !catchingUp());
     maybeSendSnapshot(now);
     if (pendingTouch && now - pendingTouch.at > TOUCH_HOLD_MS) commitPending();
-    engine.render(view, dpr);
+    // While catching up, keep showing the sheet as it was (the empty paper for a
+    // newcomer) instead of the painting going on stroke by stroke.
+    if (!catchingUp() || !shownOnce) {
+      engine.render(view, dpr);
+      shownOnce = true;
+    }
 
     for (const p of peers.values()) {
       const visible = p.seen > 0 && now - p.seen < 4000;
@@ -855,6 +861,7 @@ export function startBoard(slug: string): void {
   }
 
   window.addEventListener("resize", () => {
+    shownOnce = false; // a resized canvas is blank: draw it once even while catching up
     layout();
     updateCursorSize();
   });
