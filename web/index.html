@@ -50,8 +50,9 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
           Fit
         </button>
-        <div id="status" role="status"></div>
+        <button id="status" type="button" aria-expanded="false" aria-controls="painters" title="Who is painting"></button>
       </div>
+      <ul id="painters" aria-label="Painters on this sheet" hidden></ul>
       <nav id="tray" aria-label="Tools">
         <div class="group" id="tools" role="radiogroup" aria-label="Tool"></div>
         <div class="group" id="swatches" role="radiogroup" aria-label="Colour"></div>

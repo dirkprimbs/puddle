@@ -376,8 +376,14 @@ button {
   border-radius: 999px;
   background: var(--tray);
   border: 1px solid var(--line);
+  font: inherit;
   font-size: 13px;
-  pointer-events: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+#status:disabled {
+  cursor: default;
 }
 
 #status:empty {
@@ -386,6 +392,46 @@ button {
 
 #status.offline {
   color: #a0472f;
+}
+
+#painters {
+  position: fixed;
+  top: 44px;
+  right: 12px;
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+  min-width: 150px;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  border-radius: 12px;
+  background: var(--tray);
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 20px rgba(59, 53, 48, 0.12);
+  font-size: 13px;
+  z-index: 5;
+}
+
+#painters[hidden] {
+  display: none;
+}
+
+#painters li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px;
+}
+
+#painters i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+#painters .you {
+  opacity: 0.6;
 }
 
 #notice {

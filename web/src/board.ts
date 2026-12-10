@@ -40,7 +40,8 @@ export function startBoard(slug: string): void {
   const canvas = document.getElementById("sheet") as HTMLCanvasElement;
   const cursorEl = document.getElementById("cursor") as HTMLDivElement;
   const cursorsEl = document.getElementById("cursors") as HTMLDivElement;
-  const statusEl = document.getElementById("status") as HTMLDivElement;
+  const statusEl = document.getElementById("status") as HTMLButtonElement;
+  const paintersEl = document.getElementById("painters") as HTMLUListElement;
   const tray = document.getElementById("tray") as HTMLElement;
 
   const state = {
@@ -217,8 +218,47 @@ export function startBoard(slug: string): void {
     showStatus();
   }
 
+  // ---- the "N painting" pill opens a list of everyone's names ----
+
+  function showPainters(): void {
+    if (paintersEl.hidden) return;
+    const row = (id: number, name: string, you: boolean) => {
+      const li = document.createElement("li");
+      const dot = document.createElement("i");
+      dot.style.background = peerColor(id);
+      const label = document.createElement("span");
+      label.textContent = name; // plain text, never HTML
+      li.append(dot, label);
+      if (you) {
+        const tag = document.createElement("span");
+        tag.className = "you";
+        tag.textContent = "(you)";
+        li.append(tag);
+      }
+      return li;
+    };
+    paintersEl.replaceChildren(row(myId, myName, true), ...[...peers.values()].map((p) => row(p.peer.id, p.peer.name, false)));
+  }
+
+  function togglePainters(open = paintersEl.hidden): void {
+    paintersEl.hidden = !open;
+    statusEl.setAttribute("aria-expanded", String(open));
+    showPainters();
+  }
+
+  statusEl.addEventListener("click", () => togglePainters());
+  document.addEventListener("pointerdown", (e) => {
+    if (!paintersEl.hidden && !paintersEl.contains(e.target as Node) && !statusEl.contains(e.target as Node)) togglePainters(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !paintersEl.hidden) togglePainters(false);
+  });
+
   function showStatus(): void {
     statusEl.classList.toggle("offline", status === "offline");
+    statusEl.disabled = status !== "open";
+    if (status !== "open" && !paintersEl.hidden) togglePainters(false);
+    showPainters();
     if (status === "connecting") statusEl.textContent = "Connecting…";
     else if (status === "offline") statusEl.textContent = "Offline, reconnecting…";
     else if (status === "closed") statusEl.textContent = "";
@@ -370,6 +410,7 @@ export function startBoard(slug: string): void {
               p.peer.name = msg.name;
               p.el.querySelector("span")!.textContent = msg.name;
             }
+            showPainters();
           }
           break;
         case "expires":
