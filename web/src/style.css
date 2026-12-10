@@ -7,6 +7,11 @@
   color: var(--ink);
 }
 
+/* An element's own display rule must never beat the hidden attribute. */
+[hidden] {
+  display: none !important;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -141,10 +146,33 @@ button {
 }
 
 #error {
-  position: fixed;
-  inset: 40% 10% auto;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 24px;
   text-align: center;
-  font-size: 18px;
+  max-width: 34em;
+  margin: 0 auto;
+  font-size: 17px;
+  line-height: 1.45;
+}
+
+#error h1 {
+  margin: 0 0 8px;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+#error p {
+  margin: 0 0 10px;
+}
+
+#error .why {
+  font-size: 13px;
+  opacity: 0.6;
 }
 
 @media (max-width: 640px) {

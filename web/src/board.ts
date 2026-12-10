@@ -57,10 +57,9 @@ export function startBoard(slug: string): void {
   try {
     engine = new Engine(canvas, seedParam ? Number(seedParam) || 1 : seedFromSlug(slug));
   } catch (e) {
-    const el = document.getElementById("error")!;
-    el.textContent = "Puddle needs WebGL2 with float textures, which this browser doesn't offer. " + (e as Error).message;
-    el.hidden = false;
-    tray.hidden = true;
+    document.getElementById("board")!.hidden = true;
+    document.getElementById("error-why")!.textContent = (e as Error).message;
+    document.getElementById("error")!.hidden = false;
     throw e;
   }
 

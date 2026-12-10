@@ -74,7 +74,13 @@
       </div>
     </div>
 
-    <p id="error" hidden></p>
+    <div id="error" role="alert" hidden>
+      <h1>This browser can't show the sheet</h1>
+      <p>Puddle paints with your graphics card (WebGL2), and this browser isn't offering it right now.</p>
+      <p>In Chrome or Edge: turn on <em>Use graphics acceleration when available</em> (Settings → System) and restart the browser. A restart alone often helps too, after the graphics driver had a hiccup. Firefox and Safari work as well.</p>
+      <p class="why" id="error-why"></p>
+      <p><a href="../../">Back to the start page</a></p>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
