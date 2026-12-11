@@ -367,7 +367,8 @@ export class Board {
         const chunk = decodeStroke(data);
         if (!chunk) return false;
         if (this.logBytes >= LIMITS.logBytes) return true; // sheet is full: ignore quietly
-        if (chunk.points.length && !client.points.take(chunk.points.length)) return true; // too fast: drop
+        // Too fast: drop. An empty chunk (a stroke's end) counts as one point, so it isn't free.
+        if (!client.points.take(Math.max(1, chunk.points.length))) return true;
         const t = this.now();
         this.seq++;
         const stamped = encodeStamped(chunk, this.seq, id, t - this.created);

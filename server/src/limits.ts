@@ -20,6 +20,15 @@ export const LIMITS = {
   /** stroke points per second per painter (sustained), and the burst allowance */
   pointsPerSecond: 400,
   pointsBurst: 800,
+  /** frames of any kind per second per connection (a browser sends about 40), and the burst allowance */
+  framesPerSecond: 200,
+  framesBurst: 2500,
+  /** a connection that holds this much unsent data and takes none of it for `stallChecks` checks is cut */
+  stallBytes: env("PUDDLE_STALL_BYTES", 256 * 1024),
+  stallChecks: 3,
+  stallCheckEveryMs: env("PUDDLE_STALL_CHECK_MS", 5000),
+  /** no newcomers while this much unsent data waits across all connections */
+  bufferedTotalBytes: env("PUDDLE_BUFFERED_TOTAL_BYTES", 128 * 1024 * 1024),
   /** cursor updates per second per painter */
   cursorsPerSecond: 20,
   /** name changes per minute per painter */
@@ -99,5 +108,38 @@ export class HourlyCounter {
     const list = this.hits.get(key) ?? [];
     list.push(this.now());
     this.hits.set(key, list);
+  }
+}
+
+/**
+ * The caller's address. Cloud Run appends the address it saw to whatever
+ * X-Forwarded-For the caller sent, so only the last entry can be trusted;
+ * the ones before it are the caller's own claim.
+ */
+export function clientIp(forwarded: string | string[] | undefined, remote: string | undefined): string {
+  const all = (Array.isArray(forwarded) ? forwarded.join(",") : (forwarded ?? "")).split(",");
+  return all[all.length - 1].trim() || remote || "unknown";
+}
+
+/**
+ * Spots connections that stopped taking data: `stalled(key, buffered)` is asked
+ * at every check and says true once the unsent data has stayed above the limit,
+ * without shrinking, for `checks` checks in a row.
+ */
+export class StallWatch<K extends object> {
+  private seen = new WeakMap<K, { buffered: number; strikes: number }>();
+  private limit: number;
+  private checks: number;
+
+  constructor(limit: number, checks: number) {
+    this.limit = limit;
+    this.checks = checks;
+  }
+
+  stalled(key: K, buffered: number): boolean {
+    const was = this.seen.get(key);
+    const strikes = buffered > this.limit && was && buffered >= was.buffered ? was.strikes + 1 : 0;
+    this.seen.set(key, { buffered, strikes });
+    return strikes >= this.checks;
   }
 }

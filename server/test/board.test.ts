@@ -113,6 +113,16 @@ describe("Board", () => {
     expect(extra.closed).toBe(CLOSE.full);
   });
 
+  it("counts empty chunks against the point limit too", () => {
+    const t = clock();
+    const b = new Board("empty-chunks", t.now);
+    const a = new FakeConn(), o = new FakeConn();
+    const pa = b.join(a)!;
+    b.join(o);
+    for (let i = 0; i < LIMITS.pointsBurst + 500; i++) b.receive(pa.id, stroke(0, i));
+    expect(o.strokes().length).toBe(LIMITS.pointsBurst);
+  });
+
   it("dries up after the idle time, or when untouched and empty", () => {
     const t = clock();
     const painted = new Board("x-y-z", t.now);

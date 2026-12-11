@@ -304,7 +304,11 @@ export function startBoard(slug: string): void {
     return `hsl(${(id * 137) % 360} 55% 55%)`;
   }
 
-  function addPeer(peer: Peer): void {
+  /** A name from the network, cleaned once more here: the page doesn't rely on the server alone. */
+  const safeName = (raw: unknown) => cleanName(raw) || "painter";
+
+  function addPeer(from: Peer): void {
+    const peer: Peer = { id: Number(from.id) | 0, name: safeName(from.name) };
     if (peers.has(peer.id)) return;
     const el = document.createElement("div");
     el.className = "peer";
@@ -498,7 +502,7 @@ export function startBoard(slug: string): void {
 
   /** The sheet's paper and colours, from the server. */
   function applyLook(paper: number, palette: number): void {
-    if (!PAPERS[paper] || !PALETTES[palette]) return;
+    if (!Number.isInteger(paper) || !Number.isInteger(palette) || !PAPERS[paper] || !PALETTES[palette]) return;
     if (paper !== paperIdx) {
       paperIdx = paper;
       engine.setPaper(PAPERS[paper]);
@@ -780,8 +784,8 @@ export function startBoard(slug: string): void {
         case "welcome":
           for (const id of [...peers.keys()]) removePeer(id);
           msg.peers.forEach(addPeer);
-          myId = msg.you.id;
-          showMe(msg.you.name);
+          myId = Number(msg.you.id) | 0;
+          showMe(safeName(msg.you.name));
           isHost = false;
           hostTools.hidden = true;
           toggleHostMenu(false);
@@ -811,17 +815,19 @@ export function startBoard(slug: string): void {
         case "leave":
           removePeer(msg.id);
           break;
-        case "rename":
-          if (msg.id === myId) showMe(msg.name);
+        case "rename": {
+          const name = safeName(msg.name);
+          if (msg.id === myId) showMe(name);
           else {
             const p = peers.get(msg.id);
             if (p) {
-              p.peer.name = msg.name;
-              p.el.querySelector("span")!.textContent = msg.name;
+              p.peer.name = name;
+              p.el.querySelector("span")!.textContent = name; // plain text, never HTML
             }
             showPainters();
           }
           break;
+        }
         case "expires":
           expiresAt = msg.expiresAt;
           rememberSheet(slug, { expiresAt });

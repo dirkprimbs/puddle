@@ -31,7 +31,17 @@ const stroke = (id: number): Uint8Array => {
   const c: StrokeChunk = { strokeId: id, start: true, end: true, tool: 0, pigment: 2, size: 1, points: [{ x: 100, y: 100, p: 0.5, t: 0 }] };
   return encodeStroke(c);
 };
-const png = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+/** The first bytes of a PNG file that says it is w × h pixels (no picture data: nothing here decodes it). */
+const pngHead = (w: number, h: number): Uint8Array<ArrayBuffer> => {
+  const out = new Uint8Array(40);
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const v = new DataView(out.buffer);
+  v.setUint32(16, w);
+  v.setUint32(20, h);
+  return out;
+};
+// A 600 × 400 snapshot is a PNG three layers high.
+const png = pngHead(600, 1200);
 const snap = (seq = 0) => encodeSnapshot(MSG_SNAPSHOT, { seq, w: 600, h: 400, png });
 const clock = () => {
   let t = 1_000_000;
@@ -156,5 +166,25 @@ describe("snapshots for late joiners", () => {
     const k = new FakeConn();
     const pk = b.join(k, 0, undefined, true)!;
     expect(b.receive(pk.id, new Uint8Array([MSG_SNAPSHOT, 1, 2]))).toBe(false);
+  });
+
+  it("takes only a PNG of the stated size as a snapshot", () => {
+    const frame = (bytes: Uint8Array<ArrayBuffer>) => encodeSnapshot(MSG_SNAPSHOT, { seq: 0, w: 600, h: 400, png: bytes });
+    expect(decodeSnapshot(frame(pngHead(600, 1200)))).not.toBeNull();
+    // some other file
+    expect(decodeSnapshot(frame(new TextEncoder().encode("<html><script>alert(1)</script></html>  ")))).toBeNull();
+    // a PNG that would unpack to something huge
+    expect(decodeSnapshot(frame(pngHead(60000, 60000)))).toBeNull();
+    expect(decodeSnapshot(frame(pngHead(600, 400)))).toBeNull();
+    // too short to hold a PNG header
+    expect(decodeSnapshot(frame(pngHead(600, 1200).slice(0, 20)))).toBeNull();
+
+    const b = new Board("keep-h");
+    const k = new FakeConn();
+    const pk = b.join(k, 0, undefined, true)!;
+    b.receive(pk.id, stroke(1));
+    b.receiveText(pk.id, JSON.stringify({ type: "snapshot", seq: 1 }));
+    expect(b.receive(pk.id, frame(pngHead(60000, 60000)))).toBe(false); // sender is dropped
+    expect(b.snapshotSeq).toBeNull();
   });
 });

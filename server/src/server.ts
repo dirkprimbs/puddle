@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { isSlug, messageType, MSG_SNAPSHOT, SNAPSHOT_MAX_BYTES } from "../../shared/protocol.ts";
 import { Board, CLOSE } from "./board.ts";
-import { HourlyCounter, LIMITS } from "./limits.ts";
+import { clientIp, HourlyCounter, LIMITS, StallWatch, TokenBucket } from "./limits.ts";
 
 const PORT = Number(process.env.PORT) || 8790;
 const ORIGINS = new Set(
@@ -23,11 +23,13 @@ export const boards = new Map<string, Board>();
 const connectionsPerIp = new Map<string, number>();
 const createdPerIp = new HourlyCounter();
 
-/** The caller's address: Cloud Run puts the real one first in X-Forwarded-For. */
-function clientIp(req: IncomingMessage): string {
-  const fwd = req.headers["x-forwarded-for"];
-  const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim();
-  return first || req.socket.remoteAddress || "unknown";
+const ipOf = (req: IncomingMessage) => clientIp(req.headers["x-forwarded-for"], req.socket.remoteAddress);
+
+/** Data waiting to go out, across all connections. */
+function bufferedTotal(): number {
+  let n = 0;
+  for (const ws of wss.clients) n += ws.bufferedAmount;
+  return n;
 }
 
 const http = createServer((req, res) => {
@@ -52,8 +54,10 @@ http.on("upgrade", (req, socket, head) => {
   if (!m || !isSlug(m[1])) return reject(404, "Not Found");
   const origin = req.headers.origin ?? "";
   if (!ORIGINS.has(origin)) return reject(403, "Forbidden");
-  const ip = clientIp(req);
+  const ip = ipOf(req);
   if ((connectionsPerIp.get(ip) ?? 0) >= LIMITS.connectionsPerIp) return reject(429, "Too Many Requests");
+  // A newcomer is sent the whole sheet; not while others aren't taking theirs.
+  if (bufferedTotal() > LIMITS.bufferedTotalBytes) return reject(503, "Service Unavailable");
 
   const slug = m[1];
   if (!boards.has(slug)) {
@@ -84,8 +88,14 @@ function onConnection(ws: WebSocket, slug: string, ip: string, since: number, na
   };
   const peer = board.join(conn, since, name, canKeep);
 
+  const frames = new TokenBucket(LIMITS.framesPerSecond, LIMITS.framesBurst);
   ws.on("message", (data, isBinary) => {
     if (!peer) return;
+    if (!frames.take(1)) {
+      // Far more than a browser sends: a flood, whatever is in it.
+      ws.close(CLOSE.badMessage, "too fast");
+      return;
+    }
     const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
     if (buf.byteLength > LIMITS.maxFrameBytes && (!isBinary || messageType(buf) !== MSG_SNAPSHOT)) {
       ws.close(CLOSE.badMessage, "too big");
@@ -120,6 +130,12 @@ function sweep(): void {
 }
 
 setInterval(sweep, LIMITS.sweepEveryMs).unref();
+
+// A connection that stops reading would make its unsent data pile up here.
+const stalls = new StallWatch<WebSocket>(LIMITS.stallBytes, LIMITS.stallChecks);
+setInterval(() => {
+  for (const ws of wss.clients) if (stalls.stalled(ws, ws.bufferedAmount)) ws.terminate();
+}, LIMITS.stallCheckEveryMs).unref();
 
 http.listen(PORT, () => {
   console.log(`Puddle board server on :${PORT}, origins: ${[...ORIGINS].join(", ")}`);

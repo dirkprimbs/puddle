@@ -242,6 +242,21 @@ export function encodeSnapshot(type: typeof MSG_SNAPSHOT | typeof MSG_SNAPSHOT_S
   return out;
 }
 
+const PNG_START = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]; // signature, IHDR
+
+/** The size a PNG file states in its header, or null if the bytes don't start like a PNG. */
+export function pngSize(png: Uint8Array): { w: number; h: number } | null {
+  if (png.byteLength < 24) return null;
+  for (let i = 0; i < PNG_START.length; i++) if (png[i] !== PNG_START[i]) return null;
+  const v = view(png);
+  return { w: v.getUint32(16), h: v.getUint32(20) };
+}
+
+/**
+ * Null unless the frame holds a PNG of exactly the stated size: the picture is
+ * the one thing a painter's browser passes to the others as it is, so nothing
+ * else gets through (no other file type, no picture that unpacks to something huge).
+ */
 export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): SnapshotFrame | null {
   const v = view(buf);
   if (v.byteLength <= SNAP_HEAD) return null;
@@ -250,7 +265,11 @@ export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): SnapshotFrame | n
   const w = v.getUint16(5, true), h = v.getUint16(7, true);
   if (w < 1 || h < 1 || w > SHEET_W || h > SHEET_H) return null;
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  return { seq: v.getUint32(1, true), w, h, png: bytes.slice(SNAP_HEAD) };
+  const png = bytes.slice(SNAP_HEAD);
+  const size = pngSize(png);
+  // Three stacked layers of pigment, see exportSnapshot in the engine.
+  if (!size || size.w !== w || size.h !== h * 3) return null;
+  return { seq: v.getUint32(1, true), w, h, png };
 }
 
 // ---- JSON control messages ----
