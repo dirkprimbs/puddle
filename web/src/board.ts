@@ -20,7 +20,7 @@ import type { PaintEngine } from "./engine/types";
 import { linearToSrgb, PIGMENTS, swatchCss } from "./engine/pigments";
 import { BoardSocket, serverBase, type Status } from "./net/socket";
 import { OutgoingStroke, RemoteStrokes } from "./net/strokes";
-import { clampSize, singlePigment, SIZE_PRESETS, Stroke, TOOLS, type Size, type Tool } from "./tools/brush";
+import { clampSize, freshSamples, singlePigment, SIZE_PRESETS, Stroke, TOOLS, type Size, type Tool } from "./tools/brush";
 import { setupInfo } from "./info";
 import { forgetSheet, rememberSheet } from "./recent";
 import { isFitted, keepOnScreen, pinch, toScreen as viewToScreen, toSheet as viewToSheet, type Pt, type View } from "./view";
@@ -167,8 +167,10 @@ export function startBoard(slug: string): void {
 
   function layout(): void {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    vw = window.innerWidth;
-    vh = window.innerHeight;
+    // The canvas's own box, not the window: on iPad Safari the two can differ, and
+    // then the picture would be stretched against where the pencil really is.
+    vw = canvas.clientWidth || window.innerWidth;
+    vh = canvas.clientHeight || window.innerHeight;
     canvas.width = Math.round(vw * dpr);
     canvas.height = Math.round(vh * dpr);
     const margin = vw < 640 ? 6 : 18;
@@ -962,10 +964,22 @@ export function startBoard(slug: string): void {
   type Live = { stroke: Stroke; out: OutgoingStroke };
   type SheetPt = { x: number; y: number; p: number };
 
-  /** Sheet points of a pointer event, including the ones the browser coalesced. */
+  /** time of the newest sample taken from each pointer */
+  const lastSample = new Map<number, number>();
+
+  /**
+   * Sheet points of a pointer event, including the ones the browser coalesced.
+   * iPad Safari repeats or reorders Apple Pencil samples in that list, so only
+   * samples newer than the last one count, and the event itself has the last word.
+   */
   function pointsOf(e: PointerEvent): SheetPt[] {
-    const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
-    return (events.length ? events : [e]).map((ev) => ({ ...toSheet(ev.clientX, ev.clientY), p: pressureOf(ev) }));
+    if (e.type === "pointerdown") lastSample.delete(e.pointerId);
+    const coalesced = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    const events: PointerEvent[] = freshSamples(coalesced, lastSample.get(e.pointerId) ?? -Infinity);
+    const end = events[events.length - 1];
+    if (!end || end.clientX !== e.clientX || end.clientY !== e.clientY) events.push(e);
+    lastSample.set(e.pointerId, Math.max(e.timeStamp, ...events.map((ev) => ev.timeStamp)));
+    return events.map((ev) => ({ ...toSheet(ev.clientX, ev.clientY), p: pressureOf(ev) }));
   }
 
   function feed(s: Live, pts: SheetPt[]): void {
@@ -988,6 +1002,7 @@ export function startBoard(slug: string): void {
   }
 
   function endStroke(pointerId: number): void {
+    lastSample.delete(pointerId);
     strokes.get(pointerId)?.out.end();
     strokes.delete(pointerId);
   }

@@ -44,6 +44,21 @@ export interface Point {
   p: number;
 }
 
+/**
+ * The samples of one pointer event that are really new: later than `after` (the
+ * newest sample already taken) and in time order.
+ */
+export function freshSamples<T extends { timeStamp: number }>(samples: T[], after: number): T[] {
+  const out: T[] = [];
+  let newest = after;
+  for (const s of samples) {
+    if (s.timeStamp <= after || s.timeStamp < newest) continue;
+    newest = s.timeStamp;
+    out.push(s);
+  }
+  return out;
+}
+
 export class Stroke {
   private last: Point | null = null;
   private lastDab: { x: number; y: number } | null = null;

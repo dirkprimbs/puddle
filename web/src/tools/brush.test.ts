@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { singlePigment, Stroke } from "./brush";
+import { freshSamples, singlePigment, Stroke } from "./brush";
 
 describe("Stroke", () => {
   it("places dabs evenly however the pointer samples the path", () => {
@@ -25,5 +25,22 @@ describe("Stroke", () => {
     const s = new Stroke("pencil", 1, singlePigment(7));
     const [d] = s.add({ x: 10, y: 10, p: 0.8 });
     expect(d.s).toBeCloseTo(0.8);
+  });
+});
+
+describe("freshSamples", () => {
+  const at = (...ts: number[]) => ts.map((timeStamp) => ({ timeStamp }));
+  const times = (list: { timeStamp: number }[]) => list.map((s) => s.timeStamp);
+
+  it("keeps a clean list as it is", () => {
+    expect(times(freshSamples(at(11, 12, 13), 10))).toEqual([11, 12, 13]);
+  });
+
+  it("drops samples the previous event already delivered", () => {
+    expect(times(freshSamples(at(8, 9, 10, 11, 12), 10))).toEqual([11, 12]);
+  });
+
+  it("drops samples that step back in time", () => {
+    expect(times(freshSamples(at(11, 13, 12, 14), 10))).toEqual([11, 13, 14]);
   });
 });
