@@ -25,8 +25,11 @@ export const MSG_CURSOR_STAMPED = 4; // server -> browsers
 export const MSG_SNAPSHOT = 5; // keeper browser -> server
 export const MSG_SNAPSHOT_STAMPED = 6; // server -> a joining browser
 
-/** Biggest snapshot picture the server takes. */
-export const SNAPSHOT_MAX_BYTES = 6 * 1024 * 1024;
+/**
+ * Biggest snapshot picture the server takes. A sheet painted over edge to edge
+ * comes to about 0.5 MB as a JPEG; a usual one is well under 100 KB.
+ */
+export const SNAPSHOT_MAX_BYTES = 1536 * 1024;
 
 export interface StrokePoint {
   /** sheet pixels, y down from the top */
@@ -219,8 +222,10 @@ export function decodeCursorStamped(buf: ArrayBuffer | Uint8Array): Cursor | nul
 }
 
 // ---- snapshots: the sheet as a picture for painters who join late ----
-// [type u8][seq u32][w u16][h u16][PNG bytes]; seq is the last stroke chunk
-// the picture includes. The PNG holds the pigment, see engine/shaders.ts.
+// [type u8][seq u32][w u16][h u16][picture bytes]; seq is the last stroke chunk
+// the picture includes, w × h the simulation's size. The picture holds the
+// pigment, see web/src/engine/snapshot.ts: a JPEG of 4w × 2h (eight grey
+// tiles), or, from pages before that, a PNG of w × 3h.
 
 const SNAP_HEAD = 1 + 4 + 2 + 2;
 
@@ -228,34 +233,57 @@ export interface SnapshotFrame {
   seq: number;
   w: number;
   h: number;
-  png: Uint8Array<ArrayBuffer>;
+  image: Uint8Array<ArrayBuffer>;
 }
 
 export function encodeSnapshot(type: typeof MSG_SNAPSHOT | typeof MSG_SNAPSHOT_STAMPED, s: SnapshotFrame): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(SNAP_HEAD + s.png.byteLength);
+  const out = new Uint8Array(SNAP_HEAD + s.image.byteLength);
   const v = view(out);
   v.setUint8(0, type);
   v.setUint32(1, s.seq >>> 0, true);
   v.setUint16(5, s.w, true);
   v.setUint16(7, s.h, true);
-  out.set(s.png, SNAP_HEAD);
+  out.set(s.image, SNAP_HEAD);
   return out;
 }
 
 const PNG_START = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]; // signature, IHDR
 
-/** The size a PNG file states in its header, or null if the bytes don't start like a PNG. */
-export function pngSize(png: Uint8Array): { w: number; h: number } | null {
-  if (png.byteLength < 24) return null;
-  for (let i = 0; i < PNG_START.length; i++) if (png[i] !== PNG_START[i]) return null;
-  const v = view(png);
-  return { w: v.getUint32(16), h: v.getUint32(20) };
+/**
+ * What kind of picture the bytes start as, and the size its header states.
+ * Null for anything but a PNG or a JPEG.
+ */
+export function pictureSize(b: Uint8Array): { type: "png" | "jpeg"; w: number; h: number } | null {
+  if (b.byteLength < 24) return null;
+  if (PNG_START.every((v, i) => b[i] === v)) {
+    const v = view(b);
+    return { type: "png", w: v.getUint32(16), h: v.getUint32(20) };
+  }
+  if (b[0] !== 0xff || b[1] !== 0xd8) return null;
+  // JPEG: walk the segments up to the frame header, which holds the size.
+  let i = 2;
+  while (i + 9 <= b.byteLength) {
+    if (b[i] !== 0xff) return null;
+    const marker = b[i + 1];
+    if (marker === 0xff) {
+      i++; // padding
+      continue;
+    }
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      return { type: "jpeg", h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8] };
+    }
+    if (len < 2 || marker === 0xda || marker === 0xd9) return null; // picture data before any size
+    i += 2 + len;
+  }
+  return null;
 }
 
 /**
- * Null unless the frame holds a PNG of exactly the stated size: the picture is
- * the one thing a painter's browser passes to the others as it is, so nothing
- * else gets through (no other file type, no picture that unpacks to something huge).
+ * Null unless the frame holds a picture of exactly the size a snapshot of
+ * w × h has: it is the one thing a painter's browser passes to the others
+ * nearly as it is, so nothing else gets through (no other file type, no
+ * picture that unpacks to something huge).
  */
 export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): SnapshotFrame | null {
   const v = view(buf);
@@ -265,11 +293,11 @@ export function decodeSnapshot(buf: ArrayBuffer | Uint8Array): SnapshotFrame | n
   const w = v.getUint16(5, true), h = v.getUint16(7, true);
   if (w < 1 || h < 1 || w > SHEET_W || h > SHEET_H) return null;
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  const png = bytes.slice(SNAP_HEAD);
-  const size = pngSize(png);
-  // Three stacked layers of pigment, see exportSnapshot in the engine.
-  if (!size || size.w !== w || size.h !== h * 3) return null;
-  return { seq: v.getUint32(1, true), w, h, png };
+  const image = bytes.slice(SNAP_HEAD);
+  const size = pictureSize(image);
+  if (!size) return null;
+  const fits = size.type === "jpeg" ? size.w === w * 4 && size.h === h * 2 : size.w === w && size.h === h * 3;
+  return fits ? { seq: v.getUint32(1, true), w, h, image } : null;
 }
 
 // ---- JSON control messages ----

@@ -8,6 +8,7 @@ import {
   filterNameInput,
   MSG_SNAPSHOT,
   seedFromSlug,
+  SNAPSHOT_MAX_BYTES,
   type Peer,
   type ServerControl,
   type SnapshotFrame,
@@ -950,7 +951,10 @@ export function startBoard(slug: string): void {
     lastSnapshotAt = now;
     sheetChanged = false;
     pic
-      .then((p) => socket.sendSnapshot(encodeSnapshot(MSG_SNAPSHOT, { seq, ...p })))
+      .then((p) => {
+        // More than the server takes would cost this painter the connection.
+        if (p.image.byteLength <= SNAPSHOT_MAX_BYTES) socket.sendSnapshot(encodeSnapshot(MSG_SNAPSHOT, { seq, ...p }));
+      })
       .catch((e) => console.warn("Puddle: snapshot failed", e))
       .finally(() => (snapshotBusy = false));
   }

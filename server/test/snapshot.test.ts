@@ -6,6 +6,7 @@ import {
   encodeStroke,
   MSG_SNAPSHOT,
   MSG_SNAPSHOT_STAMPED,
+  pictureSize,
   type StrokeChunk,
 } from "../../shared/protocol.ts";
 import { Board, type Conn } from "../src/board.ts";
@@ -40,9 +41,16 @@ const pngHead = (w: number, h: number): Uint8Array<ArrayBuffer> => {
   v.setUint32(20, h);
   return out;
 };
-// A 600 × 400 snapshot is a PNG three layers high.
-const png = pngHead(600, 1200);
-const snap = (seq = 0) => encodeSnapshot(MSG_SNAPSHOT, { seq, w: 600, h: 400, png });
+/** The same for a JPEG, as a browser writes it: start, JFIF block, one table, then the frame header with the size. */
+const jpegHead = (w: number, h: number): Uint8Array<ArrayBuffer> => {
+  const jfif = [0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0];
+  const table = [0xff, 0xdb, 0, 67, ...new Array(65).fill(1)];
+  const frame = [0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
+  return new Uint8Array([0xff, 0xd8, ...jfif, ...table, ...frame, 0xff, 0xda, 0, 2]);
+};
+// A 600 × 400 snapshot is a JPEG of eight grey tiles, four across and two down.
+const image = jpegHead(2400, 800);
+const snap = (seq = 0) => encodeSnapshot(MSG_SNAPSHOT, { seq, w: 600, h: 400, image });
 const clock = () => {
   let t = 1_000_000;
   return { now: () => t, advance: (ms: number) => (t += ms) };
@@ -100,7 +108,7 @@ describe("snapshots for late joiners", () => {
     const first = decodeSnapshot(frames[0])!;
     expect(frames[0][0]).toBe(MSG_SNAPSHOT_STAMPED);
     expect(first).toMatchObject({ seq: 1, w: 600, h: 400 });
-    expect([...first.png]).toEqual([...png]);
+    expect([...first.image]).toEqual([...image]);
     // seq 2 is the keeper's own and already in the picture; 3 and 4 are not
     expect(n.strokeSeqs()).toEqual([3, 4]);
   });
@@ -168,16 +176,22 @@ describe("snapshots for late joiners", () => {
     expect(b.receive(pk.id, new Uint8Array([MSG_SNAPSHOT, 1, 2]))).toBe(false);
   });
 
-  it("takes only a PNG of the stated size as a snapshot", () => {
-    const frame = (bytes: Uint8Array<ArrayBuffer>) => encodeSnapshot(MSG_SNAPSHOT, { seq: 0, w: 600, h: 400, png: bytes });
+  it("takes only a picture of the stated size as a snapshot", () => {
+    const frame = (bytes: Uint8Array<ArrayBuffer>) => encodeSnapshot(MSG_SNAPSHOT, { seq: 0, w: 600, h: 400, image: bytes });
+    expect(pictureSize(jpegHead(2400, 800))).toEqual({ type: "jpeg", w: 2400, h: 800 });
+    expect(decodeSnapshot(frame(jpegHead(2400, 800)))).not.toBeNull();
+    // pages from before the JPEG send the three layers as a PNG
     expect(decodeSnapshot(frame(pngHead(600, 1200)))).not.toBeNull();
     // some other file
     expect(decodeSnapshot(frame(new TextEncoder().encode("<html><script>alert(1)</script></html>  ")))).toBeNull();
-    // a PNG that would unpack to something huge
+    // pictures that would unpack to something huge, or of another size
     expect(decodeSnapshot(frame(pngHead(60000, 60000)))).toBeNull();
+    expect(decodeSnapshot(frame(jpegHead(60000, 60000)))).toBeNull();
     expect(decodeSnapshot(frame(pngHead(600, 400)))).toBeNull();
-    // too short to hold a PNG header
+    expect(decodeSnapshot(frame(jpegHead(600, 1200)))).toBeNull();
+    // too short to hold a header, or a JPEG that never states a size
     expect(decodeSnapshot(frame(pngHead(600, 1200).slice(0, 20)))).toBeNull();
+    expect(decodeSnapshot(frame(new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, ...new Array(30).fill(0)])))).toBeNull();
 
     const b = new Board("keep-h");
     const k = new FakeConn();

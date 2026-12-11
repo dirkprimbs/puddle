@@ -8,6 +8,7 @@ import { SHEET_H, SHEET_W } from "../../../shared/protocol.ts";
 import { PAPERS, type Paper } from "../../../shared/sheet.ts";
 import { linearToSrgb, PAPER, PIGMENT_COUNT, reflectance } from "./pigments";
 import { SNAPSHOT_MAX } from "./shaders";
+import { decodeSnapshotImage } from "./snapshot";
 import type { PaintEngine, SheetView, Snapshot, Stamp } from "./types";
 
 /** How strongly a finished wash darkens the paper (0..1). */
@@ -224,14 +225,7 @@ export class SimpleEngine implements PaintEngine {
 
   /** A snapshot's pigment, turned into colour once on the CPU. */
   async loadSnapshot(s: Snapshot): Promise<void> {
-    const bmp = await createImageBitmap(new Blob([s.png], { type: "image/png" }), {
-      premultiplyAlpha: "none",
-      colorSpaceConversion: "none",
-    });
-    const src = make(s.w, s.h * 3);
-    src.ctx.drawImage(bmp, 0, 0);
-    bmp.close();
-    const px = src.ctx.getImageData(0, 0, s.w, s.h * 3).data;
+    const px = await decodeSnapshotImage(s.image, s.w, s.h);
     const out = make(s.w, s.h);
     const img = out.ctx.createImageData(s.w, s.h);
     const amounts = new Array(PIGMENT_COUNT).fill(0);

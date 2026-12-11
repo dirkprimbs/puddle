@@ -20,6 +20,7 @@ import {
   SETTLE_FS,
   UNPACK_FS,
 } from "./shaders";
+import { decodeSnapshotImage, encodeSnapshotImage } from "./snapshot";
 import type { Dab, PaintEngine, SheetView, Snapshot, Stamp } from "./types";
 import { PAPERS, SURFACES, type Paper } from "../../../shared/sheet.ts";
 
@@ -763,31 +764,18 @@ export class Engine implements PaintEngine {
     gl.readPixels(0, 0, W, H * 3, gl.RGBA, gl.UNSIGNED_BYTE, px);
     gl.deleteTexture(tex);
     // Rows stay in GL order (bottom first); loadSnapshot reads them back the same way.
-    const c = document.createElement("canvas");
-    c.width = W;
-    c.height = H * 3;
-    c.getContext("2d")!.putImageData(new ImageData(px, W, H * 3), 0, 0);
-    return new Promise((res, rej) =>
-      c.toBlob(async (b) => {
-        if (!b) return rej(new Error("snapshot encoding failed"));
-        res({ w: W, h: H, png: new Uint8Array(await b.arrayBuffer()) });
-      }, "image/png"),
-    );
+    return encodeSnapshotImage(px, W, H).then((image) => ({ w: W, h: H, image }));
   }
 
   async loadSnapshot(s: Snapshot): Promise<void> {
-    const bmp = await createImageBitmap(new Blob([s.png], { type: "image/png" }), {
-      premultiplyAlpha: "none",
-      colorSpaceConversion: "none",
-    });
+    const px = await decodeSnapshotImage(s.image, s.w, s.h);
     const gl = this.gl;
     const tex = makeTexture(gl, 1, 1, "rgba8", true);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
-    bmp.close();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, s.w, s.h * 3, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(px.buffer));
     this.clear();
     this.targets.bind([this.f.dryA.tex, this.f.dryB.tex], this.SW, this.SH);
     this.progs.unpack().use().textures({ uSnap: tex }).f("uSnapSize", s.w, s.h).f("uSimSize", this.SW, this.SH);

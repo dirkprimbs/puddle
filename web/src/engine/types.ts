@@ -42,10 +42,10 @@ export interface SheetView {
 
 /** The sheet's pigment as a picture, for painters who join late. */
 export interface Snapshot {
-  /** size of one plane in cells; the picture is w × 3h */
+  /** size of one plane in cells */
   w: number;
   h: number;
-  png: Uint8Array<ArrayBuffer>;
+  image: Uint8Array<ArrayBuffer>;
 }
 
 export interface PaintEngine {
