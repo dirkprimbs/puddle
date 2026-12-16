@@ -27,11 +27,11 @@ RewriteRule ^b/[a-z0-9-]+/?$ index.html [L]
 <IfModule mod_headers.c>
     # The page itself always fresh; built assets carry a hash and never change.
     # The page may run only its own scripts and styles, talk only to the board
-    # server and frame only the intro video, so nothing slipped into it could
+    # server and frame only the intro video (PeerTube), so nothing slipped into it could
     # load or run anything else. Sheet addresses are not passed on to other sites.
     <FilesMatch "\.html$">
         Header set Cache-Control "no-cache"
-        Header set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' __SERVER__; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+        Header set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' __SERVER__; frame-src https://peertube.org; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
         Header set X-Content-Type-Options "nosniff"
         Header set Referrer-Policy "same-origin"
     </FilesMatch>
