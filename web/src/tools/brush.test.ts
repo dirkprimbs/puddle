@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { freshSamples, singlePigment, Stroke } from "./brush";
+import { freshSamples, SALT_GRAINS, singlePigment, Stroke } from "./brush";
 
 describe("Stroke", () => {
   it("places dabs evenly however the pointer samples the path", () => {
@@ -42,5 +42,31 @@ describe("freshSamples", () => {
 
   it("drops samples that step back in time", () => {
     expect(times(freshSamples(at(11, 13, 12, 14), 10))).toEqual([11, 13, 14]);
+  });
+
+  it("scatters the same salt grains for the painter and for everyone replaying the stroke", () => {
+    // The painter's pointer path, and the same path as it arrives over the wire (1/16 px).
+    const raw = Array.from({ length: 40 }, (_, i) => ({ x: 300.37 + i * 4.13, y: 200.91 + i * 1.07, p: 0.5 }));
+    const wire = raw.map((q) => ({ x: Math.round((q.x + 40) * 16) / 16 - 40, y: Math.round((q.y + 40) * 16) / 16 - 40, p: q.p }));
+    const grains = (pts: typeof raw) => {
+      const s = new Stroke("salt", 1, singlePigment(0));
+      return pts.flatMap((q) => {
+        const dabs = s.add(q);
+        return dabs.length ? s.stampFor(dabs).dabs : [];
+      });
+    };
+    const a = grains(raw), b = grains(wire);
+    expect(a.length).toBeGreaterThan(SALT_GRAINS);
+    expect(a.length).toBe(b.length);
+    a.forEach((g, i) => {
+      expect(g.x).toBeCloseTo(b[i].x, 1);
+      expect(g.y).toBeCloseTo(b[i].y, 1);
+      expect(g.r).toBeCloseTo(b[i].r, 3);
+      expect(g.dx).toBe(b[i].dx);
+    });
+    // Another stroke elsewhere gets other grains.
+    const c = grains(raw.map((q) => ({ ...q, x: q.x + 100 })));
+    expect(c[0].dx).not.toBe(a[0].dx);
+    expect(new Stroke("salt", 1, singlePigment(0)).stampFor([]).kind).toBe("salt");
   });
 });

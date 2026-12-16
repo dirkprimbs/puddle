@@ -8,7 +8,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { isSlug, messageType, MSG_SNAPSHOT, SNAPSHOT_MAX_BYTES } from "../../shared/protocol.ts";
-import { Board, CLOSE } from "./board.ts";
+import { Board, CLOSE, type JoinOptions } from "./board.ts";
 import { clientIp, HourlyCounter, LIMITS, StallWatch, TokenBucket } from "./limits.ts";
 
 const PORT = Number(process.env.PORT) || 8790;
@@ -68,10 +68,11 @@ http.on("upgrade", (req, socket, head) => {
   const since = Math.max(0, Math.trunc(Number(url.searchParams.get("since")) || 0));
   const name = url.searchParams.get("name") ?? undefined;
   const canKeep = url.searchParams.get("keep") === "1";
-  wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, slug, ip, since, name, canKeep));
+  const opts = { watch: url.searchParams.get("watch") === "1", browserId: url.searchParams.get("who") ?? undefined };
+  wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, slug, ip, since, name, canKeep, opts));
 });
 
-function onConnection(ws: WebSocket, slug: string, ip: string, since: number, name: string | undefined, canKeep: boolean): void {
+function onConnection(ws: WebSocket, slug: string, ip: string, since: number, name: string | undefined, canKeep: boolean, opts: JoinOptions): void {
   let board = boards.get(slug);
   if (!board) {
     board = new Board(slug);
@@ -86,7 +87,7 @@ function onConnection(ws: WebSocket, slug: string, ip: string, since: number, na
     },
     close: (code: number, reason: string) => ws.close(code, reason),
   };
-  const peer = board.join(conn, since, name, canKeep);
+  const peer = board.join(conn, since, name, canKeep, opts);
 
   const frames = new TokenBucket(LIMITS.framesPerSecond, LIMITS.framesBurst);
   ws.on("message", (data, isBinary) => {
@@ -124,6 +125,7 @@ function sweep(): void {
       board.dry();
       boards.delete(slug);
     } else if (board.size) {
+      board.endOrphanedPause();
       board.announceExpiry();
     }
   }

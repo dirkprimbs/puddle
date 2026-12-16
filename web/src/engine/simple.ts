@@ -117,6 +117,7 @@ export class SimpleEngine implements PaintEngine {
 
   stamp(st: Stamp): void {
     if (st.tool === "water") return; // clear water carries no colour; there is nothing to move here
+    if (st.kind === "salt") return; // no running paint here for salt to work on
     this.dirty = true;
     if (st.kind === "pencil") {
       const ctx = this.paint.ctx;

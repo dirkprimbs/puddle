@@ -4,6 +4,7 @@ import {
   COMPOSITE_FS,
   copyFs,
   DAB_PENCIL_FS,
+  DAB_SALT_FS,
   dabWetFs,
   DRY_ALL_FS,
   EDGE_FS,
@@ -17,6 +18,7 @@ import {
   resampleFs,
   ROUND_READ_FS,
   ROUND_WRITE_FS,
+  SALT_FS,
   SETTLE_FS,
   UNPACK_FS,
 } from "./shaders";
@@ -40,8 +42,21 @@ export const PARAMS = {
   carry: 0.9,
   drift: 0.02,
   dep: 0.0015,
+  /** how much faster every pigment settles in the paper's dips */
   gran: 0.6,
+  /** the same, extra, for granulating pigments (times the pigment's own factor) */
+  granPig: 1.4,
+  /** how fast granulating pigment slides into the dips while wet... */
+  granFlow: 0.05,
+  /** ...against its spreading out: smaller means a stronger speckle */
+  granSpread: 0.8,
   lift: 0.003,
+  /** salt: how fast it pushes wet pigment out of its star */
+  saltPush: 0.34,
+  /** salt: how fast it loosens settled paint under it */
+  saltLift: 0.02,
+  /** salt: how fast it dissolves in damp paint */
+  saltDissolve: 0.006,
   dryAt: 0.008,
   wFull: 0.6,
   bump: 9.0,
@@ -108,6 +123,7 @@ class Field {
 
 interface Fields {
   water: Field;
+  salt: Field;
   wetA: Field;
   wetB: Field;
   dryA: Field;
@@ -156,6 +172,8 @@ export class Engine implements PaintEngine {
   /** tiles whose picture is out of date */
   private dirty!: Uint8Array;
   private stepsSinceMask = 0;
+  /** salt has been dropped and may still be at work (its pass runs only then) */
+  private saltActive = false;
   private maskRead: { buf: WebGLBuffer; fence: WebGLSync; age: number } | null = null;
 
   // ---- fixed ----
@@ -217,11 +235,14 @@ export class Engine implements PaintEngine {
       dabWet: p(dabWetFs("wet")),
       dabDry: p(dabWetFs("dry")),
       dabPencil: p(DAB_PENCIL_FS),
+      dabSalt: lazy(() => DAB_SALT_FS),
+      salt: lazy(() => SALT_FS),
       flow: p(FLOW_FS),
       settle: p(SETTLE_FS),
       dryAll: lazy(() => DRY_ALL_FS),
       composite: p(COMPOSITE_FS),
       blit: p(BLIT_FS),
+      copy1: p(copyFs(1)),
       copy2: p(copyFs(2)),
       copy3: p(copyFs(3)),
       copy4: p(copyFs(4)),
@@ -271,6 +292,7 @@ export class Engine implements PaintEngine {
     const n = Math.ceil(SW / TILE) * Math.ceil(SH / TILE);
     const f: Fields = {
       water: new Field(gl, SW, SH, `r${fmt}` as TexFormat, n),
+      salt: new Field(gl, SW, SH, `r${fmt}` as TexFormat, n),
       wetA: new Field(gl, SW, SH, `rgba${fmt}` as TexFormat, n),
       wetB: new Field(gl, SW, SH, `rgba${fmt}` as TexFormat, n),
       dryA: new Field(gl, SW, SH, `rgba${fmt}` as TexFormat, n),
@@ -391,11 +413,15 @@ export class Engine implements PaintEngine {
   private copyBack(fields: Field[], verts: number): void {
     const gl = this.gl;
     this.targets.bind(fields.map((f) => f.tex), this.SW, this.SH);
-    const prog = fields.length === 2 ? this.progs.copy2 : fields.length === 3 ? this.progs.copy3 : this.progs.copy4;
+    const prog = this.copyProg(fields.length);
     const tex: Record<string, WebGLTexture> = {};
     fields.forEach((f, i) => (tex[`uT${i}`] = f.tmp));
     prog.use().textures(tex);
     gl.drawArrays(gl.TRIANGLES, 0, verts);
+  }
+
+  private copyProg(n: number): Program {
+    return n === 1 ? this.progs.copy1 : n === 2 ? this.progs.copy2 : n === 3 ? this.progs.copy3 : this.progs.copy4;
   }
 
   private clearTex(tex: WebGLTexture, w: number, h: number): void {
@@ -416,6 +442,7 @@ export class Engine implements PaintEngine {
     this.stampedSince.fill(0);
     this.dirty.fill(1);
     this.dropMaskRead();
+    this.saltActive = false;
   }
 
   // ---- brushes ----
@@ -449,7 +476,25 @@ export class Engine implements PaintEngine {
     if (!verts) return;
     this.markRect(this.dirty, x0, y0, x1, y1);
     const m = st.mix;
-    const { water, wetA, wetB, dryA, dryB } = this.f;
+    const { water, wetA, wetB, dryA, dryB, salt } = this.f;
+    if (st.kind === "salt") {
+      // Grains: x, y, radius, strength; the shape seed is not a distance, so it isn't scaled.
+      dabs.forEach((d, i) => this.dirBuf.set([d.dx, 0, 0, 0], i * 4));
+      this.targets.bind([salt.tmp], this.SW, this.SH);
+      this.progs
+        .dabSalt()
+        .use()
+        .textures({ uSalt: salt.tex, uW: water.tex })
+        .i("uCount", dabs.length)
+        .vec4v("uDab", this.dabBuf)
+        .vec4v("uDir", this.dirBuf)
+        .f("uDryAt", PARAMS.dryAt);
+      gl.drawArrays(gl.TRIANGLES, 0, verts);
+      this.copyBack([salt], verts);
+      this.saltActive = true;
+      // Salt only matters where the paint is wet, and those tiles are simulated already.
+      return;
+    }
     if (st.kind === "wet") {
       this.markRect(this.need, x0, y0, x1, y1);
       this.markRect(this.stampedSince, x0, y0, x1, y1);
@@ -495,12 +540,15 @@ export class Engine implements PaintEngine {
   /** One simulation step over the wet tiles: water flows and evaporates, pigment settles or lifts. */
   step(boost = 1): void {
     this.updateNeed();
-    if (!this.need.some((v) => v)) return;
+    if (!this.need.some((v) => v)) {
+      this.saltActive = false;
+      return;
+    }
     this.syncScratch(this.need);
     const verts = this.uploadTiles(this.need);
     const gl = this.gl;
     const P = PARAMS;
-    const { water, wetA, wetB, dryA, dryB } = this.f;
+    const { water, wetA, wetB, dryA, dryB, salt } = this.f;
     const dither = this.precision === "16f" ? 1 : 0;
     this.seq = (this.seq + 1) % 1000;
     for (let i = 0; i < this.need.length; i++) if (this.need[i]) this.dirty[i] = 1;
@@ -512,7 +560,7 @@ export class Engine implements PaintEngine {
     this.targets.bind([water.tmp, wetA.tmp, wetB.tmp], this.SW, this.SH);
     this.progs.flow
       .use()
-      .textures({ uW: water.tex, uWetA: wetA.tex, uWetB: wetB.tex, uPaper: this.simPaper, uEdge: this.edge })
+      .textures({ uW: water.tex, uWetA: wetA.tex, uWetB: wetB.tex, uPaper: this.simPaper, uEdge: this.edge, uSalt: salt.tex })
       .f("uSize", this.SW, this.SH)
       .f("uFlow", P.flow)
       .f("uGrav", P.grav)
@@ -522,6 +570,8 @@ export class Engine implements PaintEngine {
       .f("uSpread", P.spread)
       .f("uCarry", P.carry)
       .f("uDrift", P.drift)
+      .f("uGranFlow", P.granFlow)
+      .f("uGranSpread", P.granSpread)
       .f("uK", this.k)
       .f("uDither", dither)
       .f("uDitherBias", this.ditherBias)
@@ -529,13 +579,33 @@ export class Engine implements PaintEngine {
     gl.drawArrays(gl.TRIANGLES, 0, verts);
     this.swapAll([water, wetA, wetB]);
 
+    if (this.saltActive) {
+      this.targets.bind([wetA.tmp, wetB.tmp, salt.tmp], this.SW, this.SH);
+      this.progs
+        .salt()
+        .use()
+        .textures({ uW: water.tex, uWetA: wetA.tex, uWetB: wetB.tex, uSalt: salt.tex })
+        .f("uSize", this.SW, this.SH)
+        .f("uPush", P.saltPush)
+        .f("uDissolve", P.saltDissolve)
+        .f("uDryAt", P.dryAt)
+        .f("uK", this.k)
+        .f("uDither", dither)
+        .f("uDitherBias", this.ditherBias)
+        .f("uSeed", this.seq / 1000 + 0.25);
+      gl.drawArrays(gl.TRIANGLES, 0, verts);
+      this.swapAll([wetA, wetB, salt]);
+    }
+
     this.targets.bind([wetA.tmp, wetB.tmp, dryA.tmp, dryB.tmp], this.SW, this.SH);
     this.progs.settle
       .use()
-      .textures({ uW: water.tex, uWetA: wetA.tex, uWetB: wetB.tex, uDryA: dryA.tex, uDryB: dryB.tex, uPaper: this.simPaper })
+      .textures({ uW: water.tex, uWetA: wetA.tex, uWetB: wetB.tex, uDryA: dryA.tex, uDryB: dryB.tex, uPaper: this.simPaper, uSalt: salt.tex })
       .f("uDep", P.dep * boost)
       .f("uGran", P.gran)
+      .f("uGranPig", P.granPig)
       .f("uLift", P.lift)
+      .f("uSaltLift", P.saltLift)
       .f("uDryAt", P.dryAt)
       .f("uWFull", P.wFull)
       .f("uK", this.k)
@@ -563,6 +633,7 @@ export class Engine implements PaintEngine {
     const groups: Field[][] = [
       [this.f.water, this.f.wetA, this.f.wetB],
       [this.f.dryA, this.f.dryB],
+      [this.f.salt],
     ];
     for (const fields of groups) {
       const todo = new Uint8Array(tiles.length);
@@ -576,7 +647,7 @@ export class Engine implements PaintEngine {
       if (!any) continue;
       const verts = this.uploadTiles(todo);
       this.targets.bind(fields.map((f) => f.tmp), this.SW, this.SH);
-      const prog = fields.length === 2 ? this.progs.copy2 : this.progs.copy3;
+      const prog = this.copyProg(fields.length);
       const tex: Record<string, WebGLTexture> = {};
       fields.forEach((f, i) => (tex[`uT${i}`] = f.tex));
       prog.use().textures(tex);
@@ -616,9 +687,12 @@ export class Engine implements PaintEngine {
       this.progs.dryAll().use().textures({ uWetA: wetA.tex, uWetB: wetB.tex, uDryA: dryA.tex, uDryB: dryB.tex });
       this.gl.drawArrays(this.gl.TRIANGLES, 0, verts);
       this.copyBack([wetA, wetB, dryA, dryB], verts);
-      this.clearTex(water.tex, this.SW, this.SH);
-      this.clearTex(water.tmp, this.SW, this.SH);
-      water.diverged.fill(0);
+      for (const fl of [water, this.f.salt]) {
+        this.clearTex(fl.tex, this.SW, this.SH);
+        this.clearTex(fl.tmp, this.SW, this.SH);
+        fl.diverged.fill(0);
+      }
+      this.saltActive = false;
       for (let i = 0; i < this.need.length; i++) if (this.need[i]) this.dirty[i] = 1;
     }
     this.need.fill(0);

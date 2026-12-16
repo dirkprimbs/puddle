@@ -26,8 +26,26 @@ export interface SocketHandlers {
 }
 
 /** Close codes after which reconnecting makes no sense. */
-const FINAL = new Set([4001, 4002, 4004, 4029]);
+const FINAL = new Set([4001, 4002, 4003, 4004, 4029]);
 const MAX_QUEUE = 2000;
+
+const BROWSER_KEY = "puddle-browser";
+
+/** This browser's own random id: lets the host keep a painter they removed from coming straight back. */
+export function browserId(): string {
+  let id = "";
+  try {
+    id = localStorage.getItem(BROWSER_KEY) ?? "";
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      id = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      localStorage.setItem(BROWSER_KEY, id);
+    }
+  } catch {
+    /* no storage: no id */
+  }
+  return id;
+}
 
 export function serverBase(): string {
   const fromEnv = import.meta.env.VITE_PUDDLE_SERVER as string | undefined;
@@ -42,6 +60,8 @@ export class BoardSocket {
   name: string;
   /** this browser can take snapshots of the sheet for late joiners */
   canKeep = false;
+  /** a projector view: watches, never paints */
+  watch = false;
   private ws: WebSocket | null = null;
   private queue: Uint8Array<ArrayBuffer>[] = [];
   private retry = 500;
@@ -50,9 +70,10 @@ export class BoardSocket {
   private slug: string;
   private h: SocketHandlers;
 
-  constructor(base: string, slug: string, name: string, canKeep: boolean, handlers: SocketHandlers) {
+  constructor(base: string, slug: string, name: string, canKeep: boolean, handlers: SocketHandlers, watch = false) {
     this.name = name;
     this.canKeep = canKeep;
+    this.watch = watch;
     this.base = base;
     this.slug = slug;
     this.h = handlers;
@@ -66,6 +87,8 @@ export class BoardSocket {
     const q = new URLSearchParams({ since: String(this.lastSeq) });
     if (this.name) q.set("name", this.name);
     if (this.canKeep) q.set("keep", "1");
+    if (this.watch) q.set("watch", "1");
+    q.set("who", browserId());
     const ws = new WebSocket(`${this.base}/b/${encodeURIComponent(this.slug)}?${q}`);
     ws.binaryType = "arraybuffer";
     this.ws = ws;

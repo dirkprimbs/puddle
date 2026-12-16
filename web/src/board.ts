@@ -22,7 +22,8 @@ import { linearToSrgb, PIGMENTS, swatchCss } from "./engine/pigments";
 import { BoardSocket, serverBase, type Status } from "./net/socket";
 import { OutgoingStroke, RemoteStrokes } from "./net/strokes";
 import { clampSize, freshSamples, singlePigment, SIZE_PRESETS, Stroke, TOOLS, type Size, type Tool } from "./tools/brush";
-import { setupInfo } from "./info";
+import { qrSvg, setupInfo } from "./info";
+import { download, makePostcard, SheetRecorder, videoFormat } from "./exports";
 import { forgetSheet, rememberSheet } from "./recent";
 import { isFitted, keepOnScreen, pinch, toScreen as viewToScreen, toSheet as viewToSheet, type Pt, type View } from "./view";
 
@@ -38,6 +39,10 @@ const ICONS: Record<Tool, { label: string; svg: string }> = {
   pencil: {
     label: "Pencil",
     svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 20l1.2-4.6L16 4.6a2 2 0 0 1 2.8 0l.6.6a2 2 0 0 1 0 2.8L8.6 18.8z"/><path d="M14 6.6 17.4 10"/><path d="M4 20l4.6-1.2" /></svg>`,
+  },
+  salt: {
+    label: "Salt: drop it into damp paint",
+    svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8.5 9h7l-.8 10.2a1.6 1.6 0 0 1-1.6 1.5h-2.2a1.6 1.6 0 0 1-1.6-1.5z" fill="currentColor" fill-opacity=".12"/><path d="M8.8 9c0-2.4 1.4-3.6 3.2-3.6s3.2 1.2 3.2 3.6"/><g fill="currentColor" stroke="none"><circle cx="11" cy="7.3" r=".55"/><circle cx="13" cy="7.3" r=".55"/><rect x="4.4" y="3.2" width="1.4" height="1.4" rx=".3" transform="rotate(20 5.1 3.9)"/><rect x="18.2" y="2.4" width="1.2" height="1.2" rx=".3" transform="rotate(-15 18.8 3)"/><rect x="19.4" y="6" width="1" height="1" rx=".25"/></g></svg>`,
   },
 };
 
@@ -96,13 +101,16 @@ export function startBoard(slug: string): void {
     tool: "wash" as Tool,
     pigment: startPigment(PALETTES[paletteIdx].pigments),
     /** each tool keeps its own size */
-    sizes: { wash: 1, water: 1, pencil: 1 } as Record<Tool, Size>,
+    sizes: { wash: 1, water: 1, pencil: 1, salt: 1 } as Record<Tool, Size>,
   };
   const currentSize = (): Size => state.sizes[state.tool];
 
   // ---- the paint engine: watercolor on the graphics card, or the plain fallback ----
 
   const params = new URLSearchParams(location.search);
+  /** the projector view: the sheet for a big screen, with a QR code to join; watches, never paints */
+  const projector = params.has("projector");
+  if (projector) document.body.classList.add("projector");
   const seedParam = params.get("seed");
   const seed = seedParam ? Number(seedParam) || 1 : seedFromSlug(slug);
   let engine: PaintEngine;
@@ -151,7 +159,14 @@ export function startBoard(slug: string): void {
 
   // ---- layout: the sheet fits the window above the tray; two fingers zoom and turn it ----
 
-  setupInfo(`${location.origin}${location.pathname}`);
+  const sheetLink = `${location.origin}${location.pathname}`;
+  setupInfo(sheetLink);
+  (document.getElementById("info-projector") as HTMLAnchorElement).href = `${sheetLink}?projector`;
+  if (projector) {
+    document.getElementById("join-qr")!.append(qrSvg(sheetLink));
+    document.getElementById("join-link")!.textContent = sheetLink.replace(/^https?:\/\//, "");
+    document.getElementById("join")!.hidden = false;
+  }
   function showLook(): void {
     document.getElementById("info-sheet")!.textContent = `This sheet: ${PAPERS[paperIdx].name} paper, ${PALETTES[paletteIdx].name} colours.`;
   }
@@ -177,8 +192,10 @@ export function startBoard(slug: string): void {
     const margin = vw < 640 ? 6 : 18;
     const trayH = tray.offsetHeight + (vw < 640 ? 10 : 24);
     const top = margin + (vw < 640 ? 0 : 22); // room for the status pill
-    const availW = vw - margin * 2, availH = vh - top - trayH;
-    fit = { k: Math.min(availW / SHEET_W, availH / SHEET_H), angle: 0, tx: vw / 2, ty: top + availH / 2 };
+    // The projector view keeps the right edge for the join card, when there is room.
+    const side = projector && vw >= 900 ? 220 + 24 : 0;
+    const availW = vw - margin * 2 - side, availH = vh - top - trayH;
+    fit = { k: Math.min(availW / SHEET_W, availH / SHEET_H), angle: 0, tx: margin + availW / 2, ty: top + availH / 2 };
     setView(fitted ? fit : keepOnScreen(view, vw, vh));
   }
 
@@ -224,21 +241,116 @@ export function startBoard(slug: string): void {
     b.innerHTML = ICONS[t].svg;
   });
 
+  // ---- your colours: the sheet's to start with, then whatever you pick (your tray only) ----
+
+  const COLOURS_KEY = `puddle-colours:${slug}`;
+  const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((i) => b.includes(i));
+  let myPigments: number[] | null = (() => {
+    try {
+      const v: unknown = JSON.parse(sessionStorage.getItem(COLOURS_KEY) ?? "null");
+      if (Array.isArray(v) && v.length && v.every((i) => Number.isInteger(i) && PIGMENTS[i])) return [...new Set(v as number[])];
+    } catch {
+      /* nothing kept */
+    }
+    return null;
+  })();
+  const trayPigments = (): number[] => myPigments ?? PALETTES[paletteIdx].pigments;
+
+  function setMyPigments(p: number[] | null): void {
+    // Picking exactly the sheet's colours means following the sheet again.
+    myPigments = p && !sameSet(p, PALETTES[paletteIdx].pigments) ? p : null;
+    if (myPigments) sessionStorage.setItem(COLOURS_KEY, JSON.stringify(myPigments));
+    else sessionStorage.removeItem(COLOURS_KEY);
+    showSwatches();
+    showColourPicker();
+  }
+
   const swatchesEl = document.getElementById("swatches")!;
   function showSwatches(): void {
-    const pigments = PALETTES[paletteIdx].pigments;
+    const pigments = trayPigments();
     if (!pigments.includes(state.pigment)) state.pigment = startPigment(pigments);
     swatchesEl.replaceChildren();
     for (const i of pigments) {
       const b = radioButton(swatchesEl, "swatch", PIGMENTS[i].name, i === state.pigment, () => {
         state.pigment = i;
-        // The water brush carries no colour: picking one means "paint with it".
-        if (state.tool === "water") toolButtons.wash.click();
+        // Water and salt carry no colour: picking one means "paint with it".
+        if (state.tool === "water" || state.tool === "salt") toolButtons.wash.click();
       });
       b.style.background = swatchCss(i);
     }
   }
   showSwatches();
+
+  const pigmentPick = document.getElementById("pigment-pick")!;
+  const setPick = document.getElementById("set-pick")!;
+  const coloursReset = document.getElementById("colours-reset") as HTMLButtonElement;
+  PIGMENTS.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pigment-chip";
+    const dot = document.createElement("i");
+    dot.style.background = swatchCss(i);
+    const label = document.createElement("span");
+    label.textContent = p.name;
+    b.append(dot, label);
+    b.addEventListener("click", () => {
+      const cur = trayPigments();
+      if (cur.includes(i)) {
+        if (cur.length === 1) return; // something to paint with stays
+        setMyPigments(cur.filter((k) => k !== i));
+      } else {
+        state.pigment = i; // a colour just added is the one you want next
+        setMyPigments([...cur, i]);
+        if (state.tool === "water" || state.tool === "salt") toolButtons.wash.click();
+      }
+    });
+    pigmentPick.append(b);
+  });
+  PALETTES.forEach((p) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "palette-chip";
+    b.setAttribute("role", "radio");
+    b.title = p.name[0].toUpperCase() + p.name.slice(1);
+    b.setAttribute("aria-label", b.title);
+    for (const k of p.pigments) {
+      const dot = document.createElement("i");
+      dot.style.background = swatchCss(k);
+      b.append(dot);
+    }
+    b.addEventListener("click", () => setMyPigments([...p.pigments]));
+    setPick.append(b);
+  });
+  coloursReset.addEventListener("click", () => setMyPigments(null));
+  function showColourPicker(): void {
+    const cur = trayPigments();
+    pigmentPick.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-pressed", String(cur.includes(i))));
+    setPick.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", String(sameSet(cur, PALETTES[i].pigments))));
+    coloursReset.hidden = myPigments === null;
+  }
+  showColourPicker();
+
+  /** A small menu above the tray, opened by `btn`. */
+  function popover(btn: HTMLButtonElement, menu: HTMLElement): (open?: boolean) => void {
+    const toggle = (open = menu.hidden) => {
+      menu.hidden = !open;
+      btn.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      const r = btn.getBoundingClientRect();
+      menu.style.bottom = `${window.innerHeight - tray.getBoundingClientRect().top + 8}px`;
+      const w = menu.offsetWidth;
+      menu.style.left = `${Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8)}px`;
+    };
+    btn.addEventListener("click", () => toggle());
+    document.addEventListener("pointerdown", (e) => {
+      if (!menu.hidden && !menu.contains(e.target as Node) && !btn.contains(e.target as Node)) toggle(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !menu.hidden) toggle(false);
+    });
+    return toggle;
+  }
+  popover(document.getElementById("colours-btn") as HTMLButtonElement, document.getElementById("colours-menu")!);
 
   const sizesEl = document.getElementById("sizes")!;
   const sizeButtons = SIZE_PRESETS.map((preset, i) => {
@@ -272,12 +384,46 @@ export function startBoard(slug: string): void {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
-  document.getElementById("save")!.addEventListener("click", savePng);
+  const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+  async function savePostcard(): Promise<void> {
+    try {
+      const painting = finalPng ?? (await engine.toPng());
+      const card = await makePostcard(painting, {
+        slug,
+        names: painterNames(),
+        date: new Date(),
+        logoUrl: `${import.meta.env.BASE_URL}logo-mark.webp`,
+        home: `${location.host}${import.meta.env.BASE_URL}`.replace(/\/$/, ""),
+      });
+      download(card, `puddle-${slug}-postcard-${stamp()}.png`);
+    } catch (e) {
+      console.warn("Puddle: postcard failed", e);
+      toast("Sorry, the postcard didn't work in this browser.");
+    }
+  }
+  const toggleSave = popover(document.getElementById("save") as HTMLButtonElement, document.getElementById("save-menu")!);
+  document.getElementById("save-png")!.addEventListener("click", () => {
+    toggleSave(false);
+    savePng();
+  });
+  document.getElementById("save-card")!.addEventListener("click", () => {
+    toggleSave(false);
+    savePostcard();
+  });
   document.getElementById("notice-save")!.addEventListener("click", savePng);
+  document.getElementById("notice-card")!.addEventListener("click", savePostcard);
 
   // ---- other painters ----
 
   const peers = new Map<number, { peer: Peer; el: HTMLDivElement; x: number; y: number; seen: number }>();
+  /** every painter seen on this sheet, by id, and who of them painted: for the postcard */
+  const everyone = new Map<number, string>();
+  const painted = new Set<number>();
+  function painterNames(): string[] {
+    const ids = painted.size ? [...painted] : [...everyone.keys()];
+    // A reconnect brings a new id under the same name: list each name once.
+    return [...new Set(ids.map((id) => everyone.get(id)).filter((n): n is string => !!n))];
+  }
   const remote = new RemoteStrokes(engine);
 
   /** History waiting to be replayed on the next frames. */
@@ -321,6 +467,7 @@ export function startBoard(slug: string): void {
     el.append(dot, name);
     cursorsEl.appendChild(el);
     peers.set(peer.id, { peer, el, x: 0, y: 0, seen: 0 });
+    everyone.set(peer.id, peer.name);
     showStatus();
   }
 
@@ -346,11 +493,34 @@ export function startBoard(slug: string): void {
         tag.className = "you";
         tag.textContent = "(you)";
         li.append(tag);
+      } else if (isHost) {
+        // The host can take someone off the sheet: two clicks, like Clear.
+        const armed = armedRemove?.id === id && performance.now() < armedRemove.until;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = armed ? "remove armed" : "remove";
+        rm.textContent = armed ? "Really remove?" : "Remove";
+        rm.title = `Take ${name} off this sheet; they can't come back to it`;
+        rm.addEventListener("click", () => {
+          if (armedRemove?.id !== id || performance.now() >= armedRemove.until) {
+            armedRemove = { id, until: performance.now() + 3000 };
+            setTimeout(showPainters, 3050);
+          } else {
+            armedRemove = null;
+            socket.sendControl({ type: "remove", id });
+            toast(`${name} is off the sheet.`);
+          }
+          showPainters();
+        });
+        li.append(rm);
       }
       return li;
     };
-    paintersEl.replaceChildren(row(myId, myName, true), ...[...peers.values()].map((p) => row(p.peer.id, p.peer.name, false)));
+    const others = [...peers.values()].map((p) => row(p.peer.id, p.peer.name, false));
+    paintersEl.replaceChildren(...(projector ? others : [row(myId, myName, true), ...others]));
   }
+
+  let armedRemove: { id: number; until: number } | null = null;
 
   function togglePainters(open = paintersEl.hidden): void {
     paintersEl.hidden = !open;
@@ -376,8 +546,8 @@ export function startBoard(slug: string): void {
     else if (status === "offline") statusEl.textContent = "Offline, reconnecting…";
     else if (status === "closed") statusEl.textContent = "";
     else {
-      const n = peers.size + 1;
-      const who = n === 1 ? "Just you" : `${n} painting`;
+      const n = peers.size + (projector ? 0 : 1);
+      const who = projector ? (n ? `${n} painting` : "Nobody painting yet") : n === 1 ? "Just you" : `${n} painting`;
       const left = expiresAt - Date.now();
       statusEl.textContent = left > 0 ? `${who} · dries in ${formatLeft(left)}` : who;
     }
@@ -527,6 +697,48 @@ export function startBoard(slug: string): void {
     });
   }
 
+  // ---- host: pause painting for everyone else (a talk, a moment of attention) ----
+
+  let paused = false;
+  const pausedEl = document.getElementById("paused")!;
+  const pauseBtn = document.getElementById("pause-btn") as HTMLButtonElement;
+  function showPaused(): void {
+    document.body.classList.toggle("paused-out", paused && !isHost && !projector);
+    pausedEl.hidden = !paused || projector || dried;
+    pausedEl.textContent = isHost ? "Painting is paused for everyone but you" : "The host has paused painting for a moment";
+    pauseBtn.textContent = paused ? "Let everyone paint again" : "Pause painting for everyone else";
+  }
+  // ---- host: finish the sheet now: it dries for everyone, the time-lapse plays, the host gets the video ----
+
+  const finishBtn = document.getElementById("finish-btn") as HTMLButtonElement;
+  const FINISH_TEXT = finishBtn.textContent!;
+  let finishDisarm = 0;
+  /** this window finished the sheet: record the time-lapse as it plays */
+  let finishing = false;
+  finishBtn.addEventListener("click", () => {
+    if (!finishBtn.classList.contains("armed")) {
+      finishBtn.classList.add("armed");
+      finishBtn.textContent = "Really end the sheet for everyone?";
+      clearTimeout(finishDisarm);
+      finishDisarm = window.setTimeout(() => {
+        finishBtn.classList.remove("armed");
+        finishBtn.textContent = FINISH_TEXT;
+      }, 3000);
+      return;
+    }
+    clearTimeout(finishDisarm);
+    finishBtn.classList.remove("armed");
+    finishBtn.textContent = FINISH_TEXT;
+    finishing = true;
+    socket.sendControl({ type: "finish" });
+    toggleHostMenu(false);
+  });
+
+  pauseBtn.addEventListener("click", () => {
+    socket.sendControl({ type: "pause", on: !paused });
+    toggleHostMenu(false);
+  });
+
   const promptEl = document.getElementById("prompt")!;
   let promptTimer = 0;
   let promptShown = "";
@@ -546,6 +758,7 @@ export function startBoard(slug: string): void {
 
   let lastWave = 0;
   function wave(cx: number, cy: number): void {
+    if (projector) return;
     const pt = toSheet(cx, cy);
     if (pt.x < 0 || pt.y < 0 || pt.x > SHEET_W || pt.y > SHEET_H || status !== "open") return;
     const now = performance.now();
@@ -650,6 +863,7 @@ export function startBoard(slug: string): void {
   let recording = emptyRecording();
   const boardNow = () => boardTimeAtWelcome + (performance.now() - welcomedAt);
   function record(c: StampedChunk): void {
+    painted.add(c.clientId);
     if (recording.points > TIMELAPSE_MAX_POINTS) return; // too long a story: no time-lapse
     recording.chunks.push(c);
     recording.points += c.points.length;
@@ -675,26 +889,77 @@ export function startBoard(slug: string): void {
   } | null = null;
   const replayBtn = document.getElementById("notice-replay") as HTMLButtonElement;
   replayBtn.addEventListener("click", () => startTimelapse());
+  const videoBtn = document.getElementById("notice-video") as HTMLButtonElement;
+  const videoFmt = videoFormat();
+  videoBtn.addEventListener("click", () => saveVideo());
 
-  async function onDried(): Promise<void> {
+  /** Records the time-lapse while it plays again, then hands over the video. */
+  let recorder: SheetRecorder | null = null;
+  let lapseEndedAt = 0;
+  /** The video starts on the empty sheet for this long, and holds the painting at the end for this long. */
+  const VIDEO_LEAD_MS = 600;
+  const VIDEO_HOLD_MS = 2500;
+  /** The sheet's part of the canvas, device pixels (the view is fitted and upright while recording). */
+  const sheetRect = () => {
+    const w = SHEET_W * view.k * dpr, h = SHEET_H * view.k * dpr;
+    return { x: view.tx * dpr - w / 2, y: view.ty * dpr - h / 2, w, h };
+  };
+  async function saveVideo(): Promise<void> {
+    if (!videoFmt || lapse || recorder) return;
+    setView(fit);
+    const r = sheetRect();
+    const scale = Math.min(1, 1600 / r.w);
+    try {
+      recorder = new SheetRecorder(r.w * scale, r.h * scale, `${slug} · Puddle`, videoFmt);
+    } catch (e) {
+      console.warn("Puddle: can't record video here", e);
+      toast("Sorry, this browser can't record the video.");
+      return;
+    }
+    await startTimelapse("Recording the time-lapse video…", VIDEO_LEAD_MS);
+  }
+  function recordFrame(now: number): void {
+    if (!recorder) return;
+    const r = sheetRect();
+    recorder.draw(canvas, r.x, r.y, r.w, r.h);
+    if (lapse || now - lapseEndedAt < VIDEO_HOLD_MS) return;
+    const done = recorder;
+    recorder = null;
+    done
+      .stop()
+      .then((blob) => download(blob, `puddle-${slug}-timelapse-${stamp()}.${done.ext}`))
+      .catch((e) => console.warn("Puddle: video failed", e))
+      .finally(() => {
+        document.getElementById("notice-text")!.textContent = driedText;
+        replayBtn.hidden = videoBtn.hidden = false;
+      });
+  }
+
+  /** what the card says once the time-lapse is over */
+  let driedText = "This sheet has dried up.";
+  async function onDried(byHost = false): Promise<void> {
     if (dried) return;
     dried = true;
     forgetSheet(slug); // nothing to go back to
     tray.style.visibility = "hidden"; // nothing left to paint with
+    showPaused();
     for (const id of [...strokes.keys()]) endStroke(id);
     promptEl.hidden = true;
     finalPng = await engine.toPng().catch(() => null);
+    const why = (driedText = byHost ? "The host finished the sheet." : "This sheet has dried up.");
     if (recording.points > TIMELAPSE_MAX_POINTS || !recording.chunks.length || catchingUp()) {
-      showNotice("This sheet has dried up.", true);
+      showNotice(why, true);
       return;
     }
-    await startTimelapse();
+    // The host who finished it takes the video home from this first showing.
+    if (finishing && isHost && videoFmt) await saveVideo();
+    else await startTimelapse(`${why} Here is how the painting came together…`);
   }
 
-  async function startTimelapse(): Promise<void> {
+  async function startTimelapse(text = "This sheet has dried up. Here is how the painting came together…", lead = 0): Promise<void> {
     if (lapse) return;
-    replayBtn.hidden = true;
-    showNotice("This sheet has dried up. Here is how the painting came together…", true);
+    replayBtn.hidden = videoBtn.hidden = true;
+    showNotice(text, true);
     const chunks = [...recording.chunks, ...recording.events].sort((a, b) => a.time - b.time);
     const at: number[] = [];
     const dryFirst: boolean[] = [];
@@ -709,12 +974,13 @@ export function startBoard(slug: string): void {
     engine.clear();
     remote.reset();
     if (recording.base) await engine.loadSnapshot(recording.base).catch(() => {});
-    lapse = { chunks, at, dryFirst, i: 0, start: performance.now(), rate: Math.max(1, t / TIMELAPSE_MS), strokes: new RemoteStrokes(engine) };
+    lapse = { chunks, at, dryFirst, i: 0, start: performance.now() + lead, rate: Math.max(1, t / TIMELAPSE_MS), strokes: new RemoteStrokes(engine) };
   }
 
   function playTimelapse(now: number): void {
     if (!lapse) return;
     const t = (now - lapse.start) * lapse.rate;
+    if (t < 0) return;
     const t0 = performance.now();
     while (lapse.i < lapse.chunks.length && lapse.at[lapse.i] <= t && performance.now() - t0 < REPLAY_BUDGET_MS) {
       if (lapse.dryFirst[lapse.i]) engine.fastDry();
@@ -725,9 +991,12 @@ export function startBoard(slug: string): void {
     // Done once everything has played and the hair dryer is off.
     if (lapse.i < lapse.chunks.length || now < dryerUntil) return;
     lapse = null;
+    lapseEndedAt = now;
     engine.fastDry();
-    document.getElementById("notice-text")!.textContent = "This sheet has dried up.";
+    if (recorder) return; // recordFrame finishes up
+    document.getElementById("notice-text")!.textContent = driedText;
     replayBtn.hidden = false;
+    videoBtn.hidden = !videoFmt;
   }
 
   // ---- your own name: chosen once, remembered for every sheet ----
@@ -741,6 +1010,7 @@ export function startBoard(slug: string): void {
 
   function showMe(name: string): void {
     myName = name;
+    if (!projector) everyone.set(myId, name);
     if (document.activeElement !== meInput) meInput.value = name;
     meInput.style.width = `${Math.max(4, [...meInput.value].length + 1)}ch`;
     (document.getElementById("me-dot") as HTMLElement).style.background = peerColor(myId);
@@ -779,7 +1049,7 @@ export function startBoard(slug: string): void {
   });
   meInput.addEventListener("blur", commitName);
 
-  const socket = new BoardSocket(serverBase(), slug, localStorage.getItem(NAME_KEY) ?? "", !!gl, {
+  const socket = new BoardSocket(serverBase(), slug, projector ? "" : (localStorage.getItem(NAME_KEY) ?? ""), !!gl, {
     control(msg: ServerControl) {
       switch (msg.type) {
         case "welcome":
@@ -790,7 +1060,9 @@ export function startBoard(slug: string): void {
           isHost = false;
           hostTools.hidden = true;
           toggleHostMenu(false);
-          socket.sendControl({ type: "host", secret: hostSecret() });
+          if (!projector) socket.sendControl({ type: "host", secret: hostSecret() });
+          paused = !!msg.paused;
+          showPaused();
           if (msg.clearSeq > knownClearSeq) clearSheet(msg.clearSeq);
           if (msg.snapshot !== undefined) {
             // The sheet will be replaced by the snapshot; anything older is moot.
@@ -843,6 +1115,17 @@ export function startBoard(slug: string): void {
           isHost = true;
           hostTools.hidden = false;
           layout();
+          showPaused();
+          break;
+        case "pause":
+          paused = msg.on;
+          showPaused();
+          if (!projector) toast(isHost ? (paused ? "Painting paused for everyone else." : "Everyone can paint again.") : paused ? "The host paused painting." : "Painting again!");
+          break;
+        case "removed":
+          tray.style.visibility = "hidden";
+          for (const id of [...strokes.keys()]) endStroke(id);
+          showNotice("The host took you off this sheet.");
           break;
         case "clear":
           clearSheet(msg.clearSeq);
@@ -852,7 +1135,7 @@ export function startBoard(slug: string): void {
           showNotice("This sheet already has as many painters as it can take.");
           break;
         case "dried":
-          onDried();
+          onDried(!!msg.byHost);
           break;
         case "prompt":
           showPrompt(msg.text);
@@ -860,7 +1143,8 @@ export function startBoard(slug: string): void {
         case "look": {
           const news = msg.paper !== paperIdx ? `${PAPERS[msg.paper]?.name} paper` : msg.palette !== paletteIdx ? `the ${PALETTES[msg.palette]?.name} colours` : "";
           applyLook(msg.paper, msg.palette);
-          if (news && !isHost) toast(`The host picked ${news}.`);
+          const kept = myPigments && news.startsWith("the ") ? " You kept your own." : "";
+          if (news && !isHost && !projector) toast(`The host picked ${news}.${kept}`);
           break;
         }
         case "dry":
@@ -906,7 +1190,7 @@ export function startBoard(slug: string): void {
       if (s === "closed" && detail === "dried") onDried();
       showStatus();
     },
-  });
+  }, projector);
 
   /** True until the sheet shows what the others see: snapshot loaded and history painted. */
   function catchingUp(): boolean {
@@ -1002,7 +1286,13 @@ export function startBoard(slug: string): void {
 
   const onSheet = (pt: Pt) => pt.x >= -20 && pt.y >= -20 && pt.x <= SHEET_W + 20 && pt.y <= SHEET_H + 20;
 
+  let pausedNudge = 0;
   function beginStroke(pointerId: number, pts: SheetPt[]): void {
+    if (paused && !isHost) {
+      if (performance.now() - pausedNudge > 4000) toast("The host has paused painting for a moment.");
+      pausedNudge = performance.now();
+      return;
+    }
     const out = new OutgoingStroke(state.tool, state.pigment, currentSize());
     remote.mine.add(out.id);
     outgoing.push(out);
@@ -1043,7 +1333,7 @@ export function startBoard(slug: string): void {
 
   canvas.addEventListener("pointerdown", (e) => {
     // Until the painting has arrived, a stroke would be painted over by it.
-    if (catchingUp() || dried) return;
+    if (catchingUp() || dried || projector) return;
     // Only the main button paints; the right one waves (contextmenu).
     if (e.button > 0) return;
     if (e.pointerType === "touch") {
@@ -1250,6 +1540,7 @@ export function startBoard(slug: string): void {
       engine.render(view, dpr);
       shownOnce = true;
     }
+    recordFrame(now);
 
     for (const p of peers.values()) {
       const visible = p.seen > 0 && now - p.seen < 4000;
@@ -1271,6 +1562,22 @@ export function startBoard(slug: string): void {
     layout();
     updateCursorSize();
   });
+  if (projector) {
+    let idle = 0;
+    const wake = () => {
+      document.body.classList.remove("idle");
+      clearTimeout(idle);
+      idle = window.setTimeout(() => document.body.classList.add("idle"), 2500);
+    };
+    window.addEventListener("pointermove", wake);
+    wake();
+    canvas.addEventListener("dblclick", () => {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else document.documentElement.requestFullscreen?.().catch(() => {});
+    });
+    toast("Projector view: double-click for full screen.");
+  }
+
   layout();
   updateCursorSize();
   requestAnimationFrame(frame);

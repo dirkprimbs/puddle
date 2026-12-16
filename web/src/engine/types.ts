@@ -17,7 +17,8 @@ export interface Dab {
 }
 
 export interface Stamp {
-  kind: "wet" | "pencil";
+  /** salt: the dabs are salt grains (radius = grain size, s = strength, dx = the grain's shape 0..1) */
+  kind: "wet" | "pencil" | "salt";
   water: number;
   pigment: number;
   smudge: number;

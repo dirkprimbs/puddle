@@ -61,6 +61,7 @@
         </p>
         <p class="info-hint" id="info-sheet"></p>
         <p class="info-hint">Right-click, or tap with two fingers, to wave at the others.</p>
+        <p class="info-hint"><a id="info-projector" target="_blank" rel="noopener">Open the projector view</a>: the sheet for a big screen, with a QR code to join. It watches and doesn't paint.</p>
         <p class="info-by">Made by <a href="https://primbs.ca/">Dirk Primbs</a> · <a href="https://apps.primbs.ca/">More apps</a></p>
       </div>
       <div id="topbar">
@@ -78,15 +79,31 @@
       <ul id="painters" aria-label="Painters on this sheet" hidden></ul>
       <nav id="tray" aria-label="Tools">
         <div class="group" id="tools" role="radiogroup" aria-label="Tool"></div>
-        <div class="group" id="swatches" role="radiogroup" aria-label="Colour"></div>
+        <div class="group">
+          <div id="swatches" role="radiogroup" aria-label="Colour"></div>
+          <button id="colours-btn" type="button" aria-expanded="false" aria-controls="colours-menu" aria-label="Choose your colours" title="Choose your colours">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-1 2-2 0-1.4-1.2-1.6-1.2-3 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.5 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2" fill="currentColor"/><circle cx="10" cy="7" r="1.2" fill="currentColor"/><circle cx="15" cy="7.2" r="1.2" fill="currentColor"/></svg>
+          </button>
+        </div>
         <div class="group" id="sizes" role="radiogroup" aria-label="Size"></div>
         <div class="group">
-          <button id="save" type="button" title="Save the painting as a PNG">Save</button>
+          <button id="save" type="button" aria-expanded="false" aria-controls="save-menu" title="Save the painting, or a postcard of it">Save</button>
         </div>
         <div class="group" id="host-tools" hidden>
           <button id="host-btn" type="button" aria-expanded="false" aria-controls="host-menu" title="Only you have these: you opened this sheet first">Host</button>
         </div>
       </nav>
+      <div id="colours-menu" class="popover" role="dialog" aria-label="Your colours" hidden>
+        <p class="pop-title">Your colours <small>(only on your tray)</small></p>
+        <div id="pigment-pick" role="group" aria-label="Colours on your tray"></div>
+        <p class="pop-title">Or a ready-made set</p>
+        <div id="set-pick" role="radiogroup" aria-label="Ready-made sets"></div>
+        <button id="colours-reset" type="button">Back to this sheet's colours</button>
+      </div>
+      <div id="save-menu" class="popover" role="menu" aria-label="Save" hidden>
+        <button id="save-png" type="button" role="menuitem">The painting (PNG)</button>
+        <button id="save-card" type="button" role="menuitem">A postcard: painting, name, date, painters</button>
+      </div>
       <div id="host-menu" role="menu" aria-label="Host tools" hidden>
         <div class="host-pick">
           <span>Paper</span>
@@ -99,15 +116,24 @@
         <div class="host-sep" role="separator"></div>
         <button id="prompt-btn" type="button" role="menuitem">Give everyone a prompt</button>
         <button id="dry-btn" type="button" role="menuitem">Hair dryer: dry it all now</button>
+        <button id="pause-btn" type="button" role="menuitem">Pause painting for everyone else</button>
+        <button id="finish-btn" type="button" role="menuitem">Finish: dry it now and save the time-lapse</button>
         <button id="clear" type="button" role="menuitem">Clear the sheet</button>
       </div>
       <div id="toast" role="status" hidden></div>
+      <div id="paused" role="status" hidden></div>
+      <aside id="join" hidden>
+        <div id="join-qr"></div>
+        <p>Paint along:<br /><strong id="join-link"></strong></p>
+      </aside>
       <button id="prompt" type="button" title="Click to hide" hidden><small>Paint something:</small> <span id="prompt-text"></span></button>
       <div id="notice" hidden>
         <p id="notice-text"></p>
         <p class="actions">
           <button id="notice-replay" type="button" hidden>Watch it again</button>
           <button id="notice-save" type="button">Save the painting</button>
+          <button id="notice-card" type="button" class="secondary">Postcard</button>
+          <button id="notice-video" type="button" class="secondary" hidden>Time-lapse video</button>
           <a id="notice-new" href="../">Start a new sheet</a>
         </p>
       </div>

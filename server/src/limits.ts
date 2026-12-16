@@ -9,6 +9,12 @@ const env = (name: string, fallback: number) => {
 export const LIMITS = {
   /** painters on one board */
   clientsPerBoard: env("PUDDLE_CLIENTS_PER_BOARD", 50),
+  /** projector views on one board, on top of the painters */
+  watchersPerBoard: env("PUDDLE_WATCHERS_PER_BOARD", 4),
+  /** browsers the host may remove from one board */
+  removedPerBoard: 500,
+  /** a pause ends once no host has been connected for this long */
+  pauseWithoutHostMs: env("PUDDLE_PAUSE_WITHOUT_HOST_MS", 2 * 60 * 1000),
   /** open connections from one IP address (a meetup may share one Wi-Fi) */
   connectionsPerIp: env("PUDDLE_CONNECTIONS_PER_IP", 60),
   /** boards in memory at once */

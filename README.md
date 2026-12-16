@@ -6,7 +6,11 @@ A watercolour sheet that everyone with the link paints on together, made for vid
 
 Live at https://apps.primbs.ca/puddle/
 
-A few small things make each sheet its own. The sheet's name picks its paper and the five colours on the tray. Right-click, or tap with two fingers, to wave at the others. Whoever opened the sheet first is its host and gets a small Host menu: switch the paper or the colours, give everyone a prompt, dry the sheet with a hair dryer, or clear it. When a sheet dries up, it plays back as a short time-lapse before the painting is saved. The start page lists the sheets you painted on, with a small picture of each, for a quick way back; that list stays in your browser.
+A few small things make each sheet its own. The sheet's name picks its paper and the five colours on the tray; anyone can swap those for their own pick of the eight pigments, which changes only their own tray. Ultramarine, cerulean and burnt umber granulate, settling into the paper's grain as real ones do. Salt dropped into damp paint leaves pale, frayed spots as it dries; on dry paper it does nothing. Right-click, or tap with two fingers, to wave at the others.
+
+Whoever opened the sheet first is its host and gets a small Host menu: switch the paper or the colours, give everyone a prompt, dry the sheet with a hair dryer, pause painting for everyone else for a moment, or clear it. The host can also take a painter off the sheet from the list of names; that browser can't come back to it. For a meetup, the projector view (linked from the (i) panel) shows the sheet on a big screen with a QR code to join; it watches and doesn't paint.
+
+When a sheet dries up, it plays back as a short time-lapse. You can save the painting, a postcard of it (with the sheet's name, the date and who painted), or the time-lapse as a video. The start page lists the sheets you painted on, with a small picture of each, for a quick way back; that list stays in your browser.
 
 ## On purpose, kept small
 

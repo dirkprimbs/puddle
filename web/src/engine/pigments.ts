@@ -13,17 +13,22 @@ export interface Pigment {
   name: string;
   K: RGB;
   S: RGB;
+  /**
+   * Granulation 0..1: how strongly the pigment's coarse particles gather in the
+   * paper's dips as the wash dries, which speckles it with the grain.
+   */
+  gran: number;
 }
 
 export const PIGMENTS: Pigment[] = [
-  { name: "Hansa yellow", K: [0.06, 0.21, 1.78], S: [0.5, 0.88, 0.009] },
-  { name: "Cadmium red", K: [0.14, 1.08, 1.68], S: [0.77, 0.015, 0.018] },
-  { name: "Quinacridone rose", K: [0.22, 1.47, 0.57], S: [0.05, 0.003, 0.03] },
-  { name: "Burnt umber", K: [0.74, 1.54, 2.1], S: [0.09, 0.09, 0.004] },
-  { name: "Hooker's green", K: [1.62, 0.61, 1.64], S: [0.01, 0.012, 0.003] },
-  { name: "Cerulean blue", K: [1.52, 0.32, 0.25], S: [0.06, 0.26, 0.4] },
-  { name: "French ultramarine", K: [1.3, 1.15, 0.07], S: [0.005, 0.005, 0.09] },
-  { name: "Payne's grey", K: [1.1, 1.0, 0.85], S: [0.02, 0.02, 0.03] },
+  { name: "Hansa yellow", K: [0.06, 0.21, 1.78], S: [0.5, 0.88, 0.009], gran: 0 },
+  { name: "Cadmium red", K: [0.14, 1.08, 1.68], S: [0.77, 0.015, 0.018], gran: 0 },
+  { name: "Quinacridone rose", K: [0.22, 1.47, 0.57], S: [0.05, 0.003, 0.03], gran: 0 },
+  { name: "Burnt umber", K: [0.74, 1.54, 2.1], S: [0.09, 0.09, 0.004], gran: 0.7 },
+  { name: "Hooker's green", K: [1.62, 0.61, 1.64], S: [0.01, 0.012, 0.003], gran: 0 },
+  { name: "Cerulean blue", K: [1.52, 0.32, 0.25], S: [0.06, 0.26, 0.4], gran: 0.8 },
+  { name: "French ultramarine", K: [1.3, 1.15, 0.07], S: [0.005, 0.005, 0.09], gran: 1 },
+  { name: "Payne's grey", K: [1.1, 1.0, 0.85], S: [0.02, 0.02, 0.03], gran: 0 },
 ];
 
 export const PIGMENT_COUNT = PIGMENTS.length; // 8: two RGBA textures
@@ -65,6 +70,12 @@ export function swatchCss(index: number, amount = 0.8): string {
   amounts[index] = amount;
   const [r, g, b] = reflectance(amounts).map((v) => Math.round(linearToSrgb(v) * 255));
   return `rgb(${r}, ${g}, ${b})`;
+}
+
+/** GLSL constants for the simulation: each pigment's granulation, as two vec4s (pigments 0-3, 4-7). */
+export function glslGranulation(): string {
+  const g = PIGMENTS.map((p) => p.gran.toFixed(3));
+  return `const vec4 GRAN_A = vec4(${g.slice(0, 4).join(", ")});\nconst vec4 GRAN_B = vec4(${g.slice(4, 8).join(", ")});`;
 }
 
 /** GLSL constant arrays for the display shader. */

@@ -9,7 +9,7 @@
 export const SHEET_W = 1200;
 export const SHEET_H = 800;
 export const PIGMENT_COUNT = 8;
-export const TOOL_NAMES = ["wash", "water", "pencil"] as const;
+export const TOOL_NAMES = ["wash", "water", "pencil", "salt"] as const;
 export const SIZE_MIN = 0.3;
 export const SIZE_MAX = 3;
 
@@ -330,6 +330,10 @@ export type ServerControl =
       /** the sheet's paper and colours (indices into PAPERS and PALETTES) */
       paper: number;
       palette: number;
+      /** the host has paused painting for everyone but themselves */
+      paused?: boolean;
+      /** you joined as a watcher (the projector view): you see everything and paint nothing */
+      watcher?: boolean;
     }
   | { type: "join"; peer: Peer }
   | { type: "leave"; id: number }
@@ -349,8 +353,13 @@ export type ServerControl =
   | { type: "prompt"; text: string }
   /** a painter waves at a spot on the sheet */
   | { type: "wave"; id: number; x: number; y: number }
+  /** the host paused painting, or let everyone paint again */
+  | { type: "pause"; on: boolean }
+  /** the host took you off this sheet; the connection closes next */
+  | { type: "removed" }
   | { type: "full" }
-  | { type: "dried" };
+  /** the sheet dried up (or the host finished it): no more painting */
+  | { type: "dried"; byHost?: boolean };
 
 /** Text frames a browser sends. */
 export type ClientControl =
@@ -366,11 +375,20 @@ export type ClientControl =
   | { type: "prompt" }
   /** wave at a spot (sheet pixels) */
   | { type: "wave"; x: number; y: number }
+  /** host only: pause painting for everyone else, or end the pause */
+  | { type: "pause"; on: boolean }
+  /** host only: end the sheet now for everyone: it dries and plays its time-lapse */
+  | { type: "finish" }
+  /** host only: take a painter off the sheet; their browser can't come back to it */
+  | { type: "remove"; id: number }
   /**
    * Keeper only: "my picture of the sheet, taken now, has every stroke up to
    * seq, and all of mine sent so far". The snapshot frame follows.
    */
   | { type: "snapshot"; seq: number };
+
+/** A browser's own random id (localStorage), so a painter the host removed stays out. */
+export const BROWSER_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** Host secrets: 22–128 URL-safe characters, made by the host's browser. */
 export const HOST_SECRET_RE = /^[A-Za-z0-9_-]{22,128}$/;

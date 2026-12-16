@@ -8,8 +8,9 @@
 //   wetA/B RGBA   pigment suspended in the water (8 pigments)
 //   dryA/B RGBA   pigment settled into the paper (and pencil)
 //   paper  RGBA16F r = surface height 0..1 (grain), fixed per sheet
+//   salt   R      salt crystals lying in the wet paint (0 where there are none)
 
-import { glslPigmentArrays } from "./pigments";
+import { glslGranulation, glslPigmentArrays } from "./pigments";
 
 export const MAX_DABS = 24;
 
@@ -274,14 +275,15 @@ void main() {
  * puddle; edges evaporate faster, which pulls pigment out to the rim.
  */
 export const FLOW_FS = `${HEADER}
-uniform sampler2D uW, uWetA, uWetB, uPaper, uEdge;
+uniform sampler2D uW, uWetA, uWetB, uPaper, uEdge, uSalt;
 uniform vec2 uSize;
-uniform float uFlow, uGrav, uEvap, uEdgeEvap, uWet, uSpread, uCarry, uDrift;
+uniform float uFlow, uGrav, uEvap, uEdgeEvap, uWet, uSpread, uCarry, uDrift, uGranFlow, uGranSpread;
 uniform float uK; // simulated time per step, in 1/60 s
 layout(location = 0) out vec4 oW;
 layout(location = 1) out vec4 oA;
 layout(location = 2) out vec4 oB;
 ${DITHER}
+${glslGranulation()}
 float flux(float wa, float ha, float wb, float hb) {
   if (wa < uWet * 0.5) return 0.0;
   float d = (wa + uGrav * ha) - (wb + uGrav * hb);
@@ -325,6 +327,18 @@ void main() {
     }
     A += rin * An - rout * A0;
     B += rin * Bn - rout * B0;
+    // Granulating pigment slides down into the paper's dips while the paint is
+    // wet, against its own spreading out, so it settles at a speckle (amount
+    // about exp(-gran * height / spread)) instead of all ending in the dips.
+    if (w0 > uWet && wn > uWet) {
+      // capped so the step stays stable however long it is (slow devices take longer steps)
+      float r = min(uGranFlow * uK, 0.05);
+      // not where salt is working: its pale spots would fill straight back in
+      r *= 1.0 - smoothstep(0.0, 0.12, max(texelFetch(uSalt, c, 0).r, texelFetch(uSalt, q, 0).r));
+      vec4 onA = step(vec4(0.001), GRAN_A), onB = step(vec4(0.001), GRAN_B);
+      A -= r * (GRAN_A * (h0 - hn) * 0.5 * (A0 + An) + uGranSpread * onA * (A0 - An));
+      B -= r * (GRAN_B * (h0 - hn) * 0.5 * (B0 + Bn) + uGranSpread * onB * (B0 - Bn));
+    }
   }
   if (w0 > 0.0) {
     float edge = 1.0 - wetN / max(n, 1.0);
@@ -361,32 +375,150 @@ void main() {
   o = vec4(dry / total * 2.0, 0.0, 0.0, 1.0);
 }`;
 
-/** Wet pigment settles into the paper (faster in the dips: granulation); water lifts dried paint. */
+/**
+ * Wet pigment settles into the paper, faster in the dips (granulation, much
+ * stronger for the granulating pigments); water lifts dried paint, and so does
+ * salt lying in damp paint.
+ */
 export const SETTLE_FS = `${HEADER}
-uniform sampler2D uW, uWetA, uWetB, uDryA, uDryB, uPaper;
-uniform float uDep, uGran, uLift, uDryAt, uWFull;
+uniform sampler2D uW, uWetA, uWetB, uDryA, uDryB, uPaper, uSalt;
+uniform float uDep, uGran, uGranPig, uLift, uSaltLift, uDryAt, uWFull;
 uniform float uK;
 layout(location = 0) out vec4 oWA;
 layout(location = 1) out vec4 oWB;
 layout(location = 2) out vec4 oDA;
 layout(location = 3) out vec4 oDB;
 ${DITHER}
+${glslGranulation()}
+vec4 depRate(vec4 gran, float h, float wetness) {
+  vec4 d = uDep * max(vec4(0.0), 1.0 + (uGran + uGranPig * gran) * (0.55 - h) * 2.0) * (1.15 - wetness);
+  return 1.0 - pow(1.0 - clamp(d, 0.0, 1.0), vec4(uK));
+}
 void main() {
   ivec2 c = ivec2(gl_FragCoord.xy);
   float w = texelFetch(uW, c, 0).r;
   float h = texelFetch(uPaper, c, 0).r;
+  float salt = texelFetch(uSalt, c, 0).r;
   vec4 wA = texelFetch(uWetA, c, 0), wB = texelFetch(uWetB, c, 0);
   vec4 dA = texelFetch(uDryA, c, 0), dB = texelFetch(uDryB, c, 0);
   float wetness = clamp(w / uWFull, 0.0, 1.0);
-  float dep = uDep * (1.0 + uGran * (0.55 - h) * 2.0) * (1.15 - wetness);
-  dep = 1.0 - pow(1.0 - clamp(dep, 0.0, 1.0), uK);
-  if (w < uDryAt) dep = 1.0;
-  float lift = 1.0 - pow(1.0 - uLift * smoothstep(0.25, 0.9, wetness), uK);
+  vec4 depA = depRate(GRAN_A, h, wetness), depB = depRate(GRAN_B, h, wetness);
+  // Salt keeps the paint around it from settling while it works (or fast-settling
+  // granulating pigment would be down in the paper before the salt could move it).
+  float hold = 1.0 - 0.85 * smoothstep(0.0, 0.15, salt);
+  depA *= hold;
+  depB *= hold;
+  if (w < uDryAt) depA = depB = vec4(1.0);
+  float lr = uLift * smoothstep(0.25, 0.9, wetness) + uSaltLift * salt * smoothstep(uDryAt, uDryAt * 4.0, w);
+  float lift = 1.0 - pow(1.0 - clamp(lr, 0.0, 1.0), uK);
   float r = rnd(4.0);
-  oWA = dith4(wA * (1.0 - dep) + dA * lift, r);
-  oWB = dith4(wB * (1.0 - dep) + dB * lift, fract(r + 0.5));
-  oDA = dith4(dA * (1.0 - lift) + wA * dep, fract(r + 0.25));
-  oDB = dith4(dB * (1.0 - lift) + wB * dep, fract(r + 0.75));
+  oWA = dith4(wA * (1.0 - depA) + dA * lift, r);
+  oWB = dith4(wB * (1.0 - depB) + dB * lift, fract(r + 0.5));
+  oDA = dith4(dA * (1.0 - lift) + wA * depA, fract(r + 0.25));
+  oDB = dith4(dB * (1.0 - lift) + wB * depB, fract(r + 0.75));
+}`;
+
+/**
+ * Salt grains dropped into the paint: star-shaped heaps in the salt field,
+ * highest at the crystal. Salt only stays where the paint is still wet; on
+ * dry paper it rolls off. uDab: x, y, grain radius, strength; uDir.x: the
+ * grain's own shape (0..1).
+ */
+export const DAB_SALT_FS = `${HEADER}
+uniform sampler2D uSalt, uW;
+uniform int uCount;
+uniform vec4 uDab[${MAX_DABS}];
+uniform vec4 uDir[${MAX_DABS}];
+uniform float uDryAt;
+out vec4 o;
+float hash(vec2 q) {
+  vec3 p3 = fract(vec3(q.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 q) {
+  vec2 i = floor(q), f = fract(q);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  vec2 p = gl_FragCoord.xy;
+  float S = texelFetch(uSalt, c, 0).r;
+  float stick = smoothstep(uDryAt, uDryAt * 5.0, texelFetch(uW, c, 0).r);
+  for (int i = 0; i < ${MAX_DABS}; i++) {
+    if (i >= uCount) break;
+    vec4 d = uDab[i];
+    vec2 v = p - d.xy;
+    float dist = length(v);
+    if (dist > d.z * 1.3) continue;
+    float k = uDir[i].x * 6.2831853;
+    // an irregular blot: its outline wanders with smooth noise, no regular spikes
+    vec2 q = v / max(d.z, 1.0);
+    float warp = vnoise(q * 2.2 + k * 5.0) * 0.65 + vnoise(q * 5.0 + k * 9.0) * 0.35;
+    float rr = d.z * (0.5 + 0.6 * warp);
+    float t = dist / max(rr, 0.5);
+    // a frayed edge: fine mottling, a few short wisps
+    float fray = vnoise(p * 0.45 + k * 31.0) * 0.6 + vnoise(p * 1.1 + k * 17.0) * 0.4;
+    float body = pow(clamp(1.0 - t, 0.0, 1.0), 0.8);
+    float fringe = (1.0 - smoothstep(0.7, 1.35, t)) * smoothstep(0.45, 0.85, fray) * 0.4;
+    S = max(S, d.w * stick * max(body * (0.75 + 0.35 * fray), fringe));
+  }
+  o = vec4(S, 0.0, 0.0, 1.0);
+}`;
+
+/**
+ * Salt at work: wet pigment moves from where there is more salt to where there
+ * is less (out of the star, piling up at its rim), only while the paint is
+ * damp, and the salt slowly dissolves. Face fluxes depend on the pair of cells
+ * only, so pigment is moved, never lost. Dry paper drops what salt is left.
+ */
+export const SALT_FS = `${HEADER}
+uniform sampler2D uW, uWetA, uWetB, uSalt;
+uniform vec2 uSize;
+uniform float uPush, uDissolve, uDryAt, uK;
+layout(location = 0) out vec4 oA;
+layout(location = 1) out vec4 oB;
+layout(location = 2) out vec4 oS;
+${DITHER}
+// Salt down to this much stays until the paper dries: it no longer pushes, but
+// marks where salt lay, so granulating paint doesn't fill the spots back in.
+const float REST = 0.15;
+// How much salt can do here: nothing on dry paper, most in damp paint, less in a puddle.
+float act(float w) {
+  return smoothstep(uDryAt, uDryAt * 4.0, w) * (1.0 - 0.6 * smoothstep(0.25, 0.7, w));
+}
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  ivec2 size = ivec2(uSize);
+  float S0 = texelFetch(uSalt, c, 0).r;
+  float Se = max(S0 - REST, 0.0);
+  float w0 = texelFetch(uW, c, 0).r;
+  vec4 A0 = texelFetch(uWetA, c, 0), B0 = texelFetch(uWetB, c, 0);
+  float a0 = act(w0);
+  vec4 A = A0, B = B0;
+  ivec2 offs[4] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+  for (int k = 0; k < 4; k++) {
+    ivec2 q = c + offs[k];
+    if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+    float Sn = max(texelFetch(uSalt, q, 0).r - REST, 0.0);
+    if (Sn == Se) continue;
+    float af = min(a0, act(texelFetch(uW, q, 0).r));
+    float rate = min(uPush * uK * abs(Se - Sn) * af, 0.2);
+    if (Se > Sn) {
+      A -= rate * A0;
+      B -= rate * B0;
+    } else {
+      A += rate * texelFetch(uWetA, q, 0);
+      B += rate * texelFetch(uWetB, q, 0);
+    }
+  }
+  // Salt dissolves while it works, and fast in a puddle (soft, weak blooms there).
+  float S = S0 <= REST ? S0 : max(REST, S0 * (1.0 - min(uDissolve * uK * (a0 + 3.0 * smoothstep(0.2, 0.8, w0)), 1.0)));
+  if (w0 < uDryAt) S = 0.0;
+  oA = max(dith4(A, rnd(5.0)), vec4(0.0));
+  oB = max(dith4(B, rnd(6.0)), vec4(0.0));
+  oS = vec4(S, 0.0, 0.0, 1.0);
 }`;
 
 /** Final picture at sheet resolution: Kubelka-Munk over lit paper, with a sheen where wet. */
